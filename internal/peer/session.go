@@ -2,19 +2,36 @@ package peer
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
 	"github.com/squall-chua/p2p-hls/internal/identity"
 	peerv1 "github.com/squall-chua/p2p-hls/proto/peer/v1"
+	"google.golang.org/protobuf/proto"
 )
 
 // ProtocolVersion is the wire-protocol version exchanged at handshake.
-const ProtocolVersion = 1
+// 2: paged Catalog, thumbnails fetched separately.
+const ProtocolVersion = 2
+
+const (
+	answerTimeout = 15 * time.Second // bounds the answerer's ICE gathering
+	callTimeout   = 30 * time.Second // bounds an RPC whose peer never answers
+
+	// maxControlMessage keeps control messages well under the SCTP receive buffer
+	// (1 MiB in pion). A message larger than that buffer never completes and
+	// wedges the whole association.
+	maxControlMessage = 512 * 1024
+	catalogPageBytes  = 256 * 1024
+)
 
 // Signaler ships a signed signal to a remote Node (over the signaling server).
 type Signaler interface {
@@ -43,17 +60,21 @@ type Session struct {
 	bulk         *webrtc.DataChannel
 	bulkSinks    map[uint64]*bulkSink
 	mediaHandler MediaHandler
-	lowSig       chan struct{}
+	lowWater     chan struct{} // closed and replaced each time the bulk buffer drains
 
 	partyHandler PartyHandler
 	swarmHandler SwarmHandler
 	remoteCaps   []string
 	onClose      func(identity.NodeID)
+
+	initiated atomic.Bool // we sent the offer
+	closeOnce sync.Once
+	done      chan struct{}
 }
 
 // NewSession builds a Session and its underlying PeerConnection.
-func NewSession(self *identity.Identity, remote identity.NodeID, cfg webrtc.Configuration, sig Signaler) (*Session, error) {
-	pc, err := webrtc.NewPeerConnection(cfg)
+func NewSession(api *webrtc.API, self *identity.Identity, remote identity.NodeID, cfg webrtc.Configuration, sig Signaler) (*Session, error) {
+	pc, err := api.NewPeerConnection(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("new peer connection: %w", err)
 	}
@@ -65,7 +86,8 @@ func NewSession(self *identity.Identity, remote identity.NodeID, cfg webrtc.Conf
 		pending:   make(map[uint64]chan *peerv1.Envelope),
 		ready:     make(chan struct{}),
 		bulkSinks: make(map[uint64]*bulkSink),
-		lowSig:    make(chan struct{}, 1),
+		lowWater:  make(chan struct{}),
+		done:      make(chan struct{}),
 	}
 	// Answerer receives channels created by the initiator.
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
@@ -77,16 +99,9 @@ func NewSession(self *identity.Identity, remote identity.NodeID, cfg webrtc.Conf
 		}
 	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
-		switch st {
-		case webrtc.PeerConnectionStateDisconnected,
-			webrtc.PeerConnectionStateFailed,
-			webrtc.PeerConnectionStateClosed:
-			s.mu.Lock()
-			fn := s.onClose
-			s.mu.Unlock()
-			if fn != nil {
-				fn(s.remote)
-			}
+		// Disconnected is not terminal: ICE either recovers or moves on to Failed.
+		if st == webrtc.PeerConnectionStateFailed || st == webrtc.PeerConnectionStateClosed {
+			s.shutdown()
 		}
 	})
 	return s, nil
@@ -97,6 +112,7 @@ func (s *Session) Start(ctx context.Context, initiator bool) error {
 	if !initiator {
 		return nil // answerer acts on the incoming offer in HandleSignal
 	}
+	s.initiated.Store(true)
 	control, err := s.pc.CreateDataChannel("control", nil)
 	if err != nil {
 		return err
@@ -131,8 +147,9 @@ func (s *Session) HandleSignal(sig SignedSignal) error {
 		if err != nil {
 			return err
 		}
-		// TODO(slice-3): thread a real context here; the answerer's ICE gather currently has no timeout.
-		return s.setLocalAndSend(context.Background(), answer)
+		ctx, cancel := context.WithTimeout(context.Background(), answerTimeout)
+		defer cancel()
+		return s.setLocalAndSend(ctx, answer)
 	}
 	return nil
 }
@@ -170,6 +187,7 @@ func (s *Session) bindControl(dc *webrtc.DataChannel) {
 			}},
 		})
 	})
+	dc.OnClose(s.shutdown) // the remote closed cleanly
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		env, err := decodeEnvelope(msg.Data)
 		if err != nil {
@@ -182,6 +200,10 @@ func (s *Session) bindControl(dc *webrtc.DataChannel) {
 			s.mu.Unlock()
 			if body.Handshake.GetProtocolVersion() == ProtocolVersion {
 				s.readyOnce.Do(func() { close(s.ready) })
+			} else {
+				slog.Warn("peer runs an incompatible version", "peer", s.remote,
+					"theirs", body.Handshake.GetProtocolVersion(), "ours", ProtocolVersion)
+				s.shutdown()
 			}
 		case *peerv1.Envelope_Ping:
 			_ = s.send(&peerv1.Envelope{
@@ -189,7 +211,7 @@ func (s *Session) bindControl(dc *webrtc.DataChannel) {
 				Body:      &peerv1.Envelope_Pong{Pong: &peerv1.Pong{Nonce: body.Ping.GetNonce()}},
 			})
 		case *peerv1.Envelope_Browse:
-			s.handleBrowse(env.RequestId)
+			s.handleBrowse(env.RequestId, body.Browse.GetAfterContentId())
 		case *peerv1.Envelope_GetMetadata:
 			s.handleGetMetadata(env.RequestId, body.GetMetadata.GetContentId())
 		case *peerv1.Envelope_GetLiveParties:
@@ -269,7 +291,28 @@ func (s *Session) send(env *peerv1.Envelope) error {
 	if dc == nil {
 		return fmt.Errorf("peer: control channel not open")
 	}
+	if len(raw) > maxControlMessage {
+		return fmt.Errorf("peer: control message too large (%d bytes)", len(raw))
+	}
 	return dc.Send(raw)
+}
+
+// reply sends a response whose size depends on data, reporting a failure to the
+// requester instead of leaving it to time out.
+func (s *Session) reply(env *peerv1.Envelope) {
+	if err := s.send(env); err != nil {
+		_ = s.send(errEnvelope(env.RequestId, err))
+	}
+}
+
+// Dialing reports whether we sent an offer that hasn't led to a connection yet.
+func (s *Session) Dialing() bool {
+	select {
+	case <-s.ready:
+		return false
+	default:
+		return s.initiated.Load()
+	}
 }
 
 // Ready is closed once the version handshake succeeds.
@@ -287,9 +330,28 @@ func (s *Session) Ping(ctx context.Context, nonce string) (string, error) {
 	return resp.GetPong().GetNonce(), nil
 }
 
+// Done is closed once the session is dead; it never becomes usable again.
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// shutdown marks the session dead: in-flight requests fail and onClose fires once.
+func (s *Session) shutdown() {
+	s.closeOnce.Do(func() {
+		close(s.done)
+		s.mu.Lock()
+		fn := s.onClose
+		s.mu.Unlock()
+		if fn != nil {
+			fn(s.remote)
+		}
+		go s.pc.Close() // pion may be calling us from one of its own callbacks
+	})
+}
+
 // Close tears down the connection.
-// TODO(slice-3): cancel in-flight Pings (close a done channel) and tear down pending when Close gains real connection lifecycle management.
-func (s *Session) Close() error { return s.pc.Close() }
+func (s *Session) Close() error {
+	s.shutdown()
+	return s.pc.Close()
+}
 
 // RequestHandler answers inbound RPCs. Installed per Session by the app layer.
 type RequestHandler interface {
@@ -322,6 +384,13 @@ func (s *Session) OnAccessGranted(fn func(identity.NodeID)) {
 
 // call sends a request envelope and waits for the correlated response.
 func (s *Session) call(ctx context.Context, env *peerv1.Envelope) (*peerv1.Envelope, error) {
+	select {
+	case <-s.done:
+		return nil, errClosed
+	default:
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
 	id := s.ids.next()
 	env.RequestId = id
 	ch := make(chan *peerv1.Envelope, 1)
@@ -337,6 +406,11 @@ func (s *Session) call(ctx context.Context, env *peerv1.Envelope) (*peerv1.Envel
 	select {
 	case resp := <-ch:
 		return resp, nil
+	case <-s.done:
+		s.mu.Lock()
+		delete(s.pending, id)
+		s.mu.Unlock()
+		return nil, errClosed
 	case <-ctx.Done():
 		s.mu.Lock()
 		delete(s.pending, id)
@@ -357,14 +431,28 @@ func (s *Session) deliver(env *peerv1.Envelope) {
 
 // Browse fetches the remote's Catalog.
 func (s *Session) Browse(ctx context.Context) ([]*peerv1.TitleMeta, error) {
-	resp, err := s.call(ctx, &peerv1.Envelope{Body: &peerv1.Envelope_Browse{Browse: &peerv1.Browse{}}})
-	if err != nil {
-		return nil, err
+	var titles []*peerv1.TitleMeta
+	after := ""
+	for {
+		resp, err := s.call(ctx, &peerv1.Envelope{Body: &peerv1.Envelope_Browse{Browse: &peerv1.Browse{AfterContentId: after}}})
+		if err != nil {
+			return nil, err
+		}
+		if e := resp.GetError(); e != nil {
+			return nil, statusErr(e)
+		}
+		page := resp.GetCatalog().GetTitles()
+		titles = append(titles, page...)
+		if !resp.GetCatalog().GetMore() || len(page) == 0 {
+			return titles, nil
+		}
+		// The cursor must advance, or a misbehaving Host could loop us forever.
+		next := page[len(page)-1].GetContentId()
+		if next <= after {
+			return nil, fmt.Errorf("peer: catalog pages out of order")
+		}
+		after = next
 	}
-	if e := resp.GetError(); e != nil {
-		return nil, statusErr(e)
-	}
-	return resp.GetCatalog().GetTitles(), nil
 }
 
 // GetMetadata fetches one Title's metadata.
@@ -408,7 +496,26 @@ func (s *Session) SendAccessGranted() error {
 	return s.send(&peerv1.Envelope{Body: &peerv1.Envelope_AccessGranted{AccessGranted: &peerv1.AccessGranted{}}})
 }
 
-func (s *Session) handleBrowse(reqID uint64) {
+// catalogPage returns the Titles after the cursor, in Content ID order, up to
+// catalogPageBytes, and whether more remain.
+func catalogPage(titles []*peerv1.TitleMeta, after string) (page []*peerv1.TitleMeta, more bool) {
+	sorted := slices.Clone(titles)
+	slices.SortFunc(sorted, func(a, b *peerv1.TitleMeta) int { return cmp.Compare(a.GetContentId(), b.GetContentId()) })
+	size := 0
+	for _, t := range sorted {
+		if t.GetContentId() <= after {
+			continue
+		}
+		size += proto.Size(t)
+		if len(page) > 0 && size > catalogPageBytes {
+			return page, true
+		}
+		page = append(page, t)
+	}
+	return page, false
+}
+
+func (s *Session) handleBrowse(reqID uint64, after string) {
 	h := s.currentHandler()
 	if h == nil {
 		_ = s.send(errEnvelope(reqID, ErrUnavailable))
@@ -419,7 +526,8 @@ func (s *Session) handleBrowse(reqID uint64) {
 		_ = s.send(errEnvelope(reqID, err))
 		return
 	}
-	_ = s.send(&peerv1.Envelope{RequestId: reqID, Body: &peerv1.Envelope_Catalog{Catalog: &peerv1.Catalog{Titles: titles}}})
+	page, more := catalogPage(titles, after)
+	s.reply(&peerv1.Envelope{RequestId: reqID, Body: &peerv1.Envelope_Catalog{Catalog: &peerv1.Catalog{Titles: page, More: more}}})
 }
 
 func (s *Session) handleGetMetadata(reqID uint64, contentID string) {
@@ -492,10 +600,12 @@ func (s *Session) bindBulk(dc *webrtc.DataChannel) {
 	s.mu.Unlock()
 	dc.SetBufferedAmountLowThreshold(bulkLowWater)
 	dc.OnBufferedAmountLow(func() {
-		select {
-		case s.lowSig <- struct{}{}:
-		default:
-		}
+		// Broadcast: every waiting transfer must wake, since the buffer only
+		// crosses the threshold again if someone refills it.
+		s.mu.Lock()
+		close(s.lowWater)
+		s.lowWater = make(chan struct{})
+		s.mu.Unlock()
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 		// payload aliases msg.Data; consume it synchronously here.
@@ -551,6 +661,9 @@ func (s *Session) fetchBulkTo(ctx context.Context, env *peerv1.Envelope, w io.Wr
 	case err := <-sink.done:
 		cleanup()
 		return err
+	case <-s.done:
+		cleanup()
+		return errClosed
 	case <-ctx.Done():
 		cleanup()
 		return ctx.Err()
@@ -559,11 +672,23 @@ func (s *Session) fetchBulkTo(ctx context.Context, env *peerv1.Envelope, w io.Wr
 
 // fetchBulk buffers a bulk response in memory (for segments).
 func (s *Session) fetchBulk(ctx context.Context, env *peerv1.Envelope) ([]byte, error) {
-	var buf bytes.Buffer
+	var buf cappedBuffer
 	if err := s.fetchBulkTo(ctx, env, &buf); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// maxSegment caps what a peer can make us hold in memory for one Segment.
+const maxSegment = 128 << 20
+
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > maxSegment {
+		return 0, fmt.Errorf("peer: segment exceeds %d bytes", maxSegment)
+	}
+	return b.Buffer.Write(p)
 }
 
 func (s *Session) sendBulkReader(reqID uint64, r io.Reader) error {
@@ -597,11 +722,21 @@ func (s *Session) sendFrameFlow(reqID uint64, seq uint32, last bool, payload []b
 	if bulk == nil {
 		return fmt.Errorf("peer: bulk channel not open")
 	}
-	for bulk.BufferedAmount() > bulkHighWater {
+	for {
+		// Take the channel before checking the level, so a drain in between is seen.
+		s.mu.Lock()
+		drained := s.lowWater
+		s.mu.Unlock()
+		if bulk.BufferedAmount() <= bulkHighWater {
+			break
+		}
 		timer := time.NewTimer(10 * time.Second)
 		select {
-		case <-s.lowSig:
+		case <-drained:
 			timer.Stop()
+		case <-s.done:
+			timer.Stop()
+			return errClosed
 		case <-timer.C:
 			return fmt.Errorf("peer: bulk backpressure timeout")
 		}
@@ -664,7 +799,7 @@ func (s *Session) handleGetPlaylist(reqID uint64, req *peerv1.GetPlaylist) {
 		_ = s.send(errEnvelope(reqID, err))
 		return
 	}
-	_ = s.send(&peerv1.Envelope{RequestId: reqID, Body: &peerv1.Envelope_Playlist_{Playlist_: &peerv1.Playlist{
+	s.reply(&peerv1.Envelope{RequestId: reqID, Body: &peerv1.Envelope_Playlist_{Playlist_: &peerv1.Playlist{
 		Data: data, ContentType: ct, Complete: complete,
 	}}})
 }

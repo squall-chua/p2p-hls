@@ -32,7 +32,6 @@ type TitleView struct {
 	DurationMs   int64  `json:"durationMs"`
 	PartyLive    bool   `json:"partyLive"`
 	PartyViewers int    `json:"partyViewers"`
-	Thumbnail    string `json:"thumbnail"` // data: URL for peer entries; empty for own library (UI builds the stream URL)
 	RelDir       string `json:"relDir"`    // Title's dir relative to its Shared-folder root; "" = root level
 	RootLabel    string `json:"rootLabel"` // disambiguated basename of that Shared folder
 }
@@ -105,6 +104,8 @@ func statusForErr(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, peer.ErrNotFound):
 		return http.StatusNotFound
+	case errors.Is(err, peer.ErrUnavailable), errors.Is(err, peer.ErrBusy):
+		return http.StatusServiceUnavailable // retryable
 	default:
 		return http.StatusBadGateway
 	}

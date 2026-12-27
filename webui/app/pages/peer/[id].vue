@@ -10,7 +10,6 @@ interface TitleView {
   partyViewers: number
   relDir: string
   rootLabel: string
-  thumbnail: string
 }
 
 const route = useRoute()
@@ -187,7 +186,7 @@ onBeforeUnmount(stopPolling)
 
     <!-- catalog -->
     <template v-else>
-      <LibraryBrowser :titles="titles" base-label="Catalog">
+      <LibraryBrowser :titles="titles" base-label="Catalog" :thumbnail-for="t => bridge.thumbURL(id, t.contentId)">
         <template #actions="{ title: t }">
           <UButton
             :to="`/watch/${id}/${t.contentId}`"

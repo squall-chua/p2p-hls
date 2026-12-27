@@ -359,3 +359,15 @@ func TestViewerAcceptsAudienceOnlyFromItsHost(t *testing.T) {
 	pc.OnPartyAudience("host", audienceOf("viewer", "bob"))
 	require.Len(t, pc.audienceView(), 2)
 }
+
+func TestLosingTheHostEndsTheViewedParty(t *testing.T) {
+	pc := newPartyCoordinator(nil, "viewer", party.RealClock(), party.DefaultConfig())
+	ended := 0
+	pc.onPartyEnded = func() { ended++ }
+	pc.beginViewer("host")
+	pc.peerGone("bob")
+	require.True(t, pc.currentParty().active)
+	pc.peerGone("host")
+	require.False(t, pc.currentParty().active)
+	require.Equal(t, 1, ended)
+}

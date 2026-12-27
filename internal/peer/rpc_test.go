@@ -67,9 +67,9 @@ func connectPair(t *testing.T) (viewer, host *Session, hostHandler *fakeHandler)
 	idV, _ := identity.Generate()
 	idH, _ := identity.Generate()
 
-	viewer, err := NewSession(idV, idH.NodeID(), cfg, sig)
+	viewer, err := NewSession(webrtc.NewAPI(), idV, idH.NodeID(), cfg, sig)
 	require.NoError(t, err)
-	host, err = NewSession(idH, idV.NodeID(), cfg, sig)
+	host, err = NewSession(webrtc.NewAPI(), idH, idV.NodeID(), cfg, sig)
 	require.NoError(t, err)
 
 	hostHandler = &fakeHandler{requested: make(chan string, 1)}

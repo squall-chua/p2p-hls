@@ -16,6 +16,9 @@ var (
 	ErrBusy        = errors.New("busy")
 )
 
+// errClosed fails requests in flight when their session dies.
+var errClosed = fmt.Errorf("%w: peer connection closed", ErrUnavailable)
+
 func statusOf(err error) peerv1.Error_Status {
 	switch {
 	case errors.Is(err, ErrDenied):

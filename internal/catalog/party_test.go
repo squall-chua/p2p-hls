@@ -26,7 +26,7 @@ func (f fakeParty) LiveParty(contentID string) (bool, int) {
 const e2eTitleCID = "cid-1"
 
 func TestBrowseAnnotatesLiveParty(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	svc.SetPartyProvider(fakeParty{live: true, viewers: 3, cid: e2eTitleCID})
 
@@ -38,7 +38,7 @@ func TestBrowseAnnotatesLiveParty(t *testing.T) {
 }
 
 func TestBrowseNoProviderLeavesPartyFalse(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	titles, err := svc.Browse(identity.NodeID("bob"))
 	require.NoError(t, err)
@@ -46,7 +46,7 @@ func TestBrowseNoProviderLeavesPartyFalse(t *testing.T) {
 }
 
 func TestLivePartiesReturnsLiveTitleForAllowed(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	svc.SetPartyProvider(fakeParty{live: true, viewers: 3, cid: e2eTitleCID})
 
@@ -58,7 +58,7 @@ func TestLivePartiesReturnsLiveTitleForAllowed(t *testing.T) {
 }
 
 func TestLivePartiesDeniedForDisallowed(t *testing.T) {
-	svc, _, _, _ := newServiceWithTitle(t)
+	svc, _, _ := newServiceWithTitle(t)
 	svc.SetPartyProvider(fakeParty{live: true, viewers: 3, cid: e2eTitleCID})
 
 	_, err := svc.LiveParties(identity.NodeID("mallory"))
@@ -66,7 +66,7 @@ func TestLivePartiesDeniedForDisallowed(t *testing.T) {
 }
 
 func TestLivePartiesEmptyWhenNoneLive(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	svc.SetPartyProvider(fakeParty{live: false, cid: e2eTitleCID})
 

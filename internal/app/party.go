@@ -232,8 +232,23 @@ func (pc *partyCoordinator) OnLeaveParty(remote identity.NodeID, _ string) {
 	if h == nil {
 		return
 	}
+	if _, member := h.Member(remote); !member {
+		return
+	}
 	h.Leave(remote)
 	pc.broadcastAudience(h)
+}
+
+// peerGone handles a lost connection: a Viewer leaves our party, and if it was
+// the Host of the party we're viewing, the party is over for us.
+func (pc *partyCoordinator) peerGone(remote identity.NodeID) {
+	pc.OnLeaveParty(remote, "")
+	pc.mu.Lock()
+	viewing := pc.viewer != nil && pc.viewerHost == remote
+	pc.mu.Unlock()
+	if viewing {
+		pc.OnPartyEnded(remote, nil)
+	}
 }
 
 func (pc *partyCoordinator) OnPartyState(remote identity.NodeID, s *peerv1.PartyState) {

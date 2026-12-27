@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 
 	"github.com/squall-chua/p2p-hls/internal/bridge"
 	"github.com/squall-chua/p2p-hls/internal/identity"
@@ -52,9 +51,9 @@ func (n *Node) Catalog(ctx context.Context, peerID string) ([]bridge.TitleView, 
 }
 
 // LiveParties fetches the remote Host's currently-live Watch Parties for the peer
-// library page's lightweight poll (no thumbnails, unlike Catalog).
+// library page's lightweight poll.
 func (n *Node) LiveParties(ctx context.Context, peerID string) ([]bridge.LivePartyView, error) {
-	sess, err := n.session(ctx, identity.NodeID(peerID))
+	sess, err := n.Dial(ctx, identity.NodeID(peerID))
 	if err != nil {
 		return nil, err
 	}
@@ -122,17 +121,12 @@ func (n *Node) titleFor(contentID string) string {
 func toTitleViews(metas []*peerv1.TitleMeta) []bridge.TitleView {
 	out := make([]bridge.TitleView, 0, len(metas))
 	for _, m := range metas {
-		thumb := ""
-		if b := m.GetThumbnail(); len(b) > 0 {
-			thumb = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(b)
-		}
 		out = append(out, bridge.TitleView{
 			ContentID:    m.GetContentId(),
 			DisplayTitle: m.GetDisplayTitle(),
 			DurationMs:   m.GetDurationMs(),
 			PartyLive:    m.GetPartyLive(),
 			PartyViewers: int(m.GetPartyViewers()),
-			Thumbnail:    thumb,
 			RelDir:       m.GetRelDir(),
 			RootLabel:    m.GetRootLabel(),
 		})

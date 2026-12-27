@@ -48,9 +48,14 @@ message Handshake {
 message Ping { string nonce = 1; }
 message Pong { string nonce = 1; }
 
-message Browse {}
+message Browse {
+  string after_content_id = 1; // page cursor; empty = first page
+}
 
-message Catalog { repeated TitleMeta titles = 1; }
+message Catalog {
+  repeated TitleMeta titles = 1; // ascending content_id
+  bool more = 2;                 // further pages follow the last title
+}
 
 message GetMetadata { string content_id = 1; }
 
@@ -68,7 +73,7 @@ message TitleMeta {
   repeated SubtitleTrack subtitles = 11;
   bool party_live = 12;     // a live Watch Party exists for this Title on this Host
   int32 party_viewers = 13; // current Audience size (Viewers, excluding the Host)
-  bytes thumbnail = 14;     // small poster JPEG (480px); empty when unavailable
+  reserved 14; // was an inline thumbnail; now fetched as the "thumb.jpg" segment
   string rel_dir = 15;      // Title's dir relative to its Shared-folder root; "" = root level
   string root_label = 16;   // disambiguated basename of that Shared folder
 }
@@ -201,7 +206,7 @@ message PartyDanmaku {
 
 // GetLiveParties asks a Host which of its Titles currently have a live Watch Party.
 // Access-gated like Browse; lets a browsing Viewer refresh "Join" availability
-// without re-fetching the whole Catalog (thumbnails and all).
+// without re-fetching the whole Catalog .
 message GetLiveParties {}
 
 message LiveParties { repeated LivePartyMeta parties = 1; }
