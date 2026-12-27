@@ -1,18 +1,23 @@
 // The signaling server as a Durable Object: tracks who is online and relays
-// opaque messages. Behaviour must match internal/signalserver; the Go tests there
-// run against both (make worker-test).
+// opaque messages, as internal/signalserver does; the Go tests there run against
+// both (make worker-test). Unlike that one it knows its members: a Node gets in if
+// it is one, or by using up an invite, or with the owner key (ADR 0008).
 //
 // The object is evicted from memory whenever it is idle, while its connections
 // stay open. So anything that must outlive a single event is kept in the socket's
 // attachment, never in a field.
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./index.ts";
+import { Members, type Role } from "./members.ts";
 
 const MAX_MESSAGE = 64 * 1024; // a relayed SDP is a few KB
 const MAX_DISPLAY_NAME = 64; // code points
 const RELAYS_PER_SECOND = 20;
 const RELAY_BURST = 100;
 const CLOSE_SUPERSEDED = 4001; // signaling.CloseSuperseded
+const CLOSE_REMOVED = 4003; // signaling.CloseRemoved
+const MAX_PENDING = 100; // connections that have not registered
+const MAX_PENDING_PER_IP = 5;
 
 // Must equal signaling.Ping byte for byte. Cloudflare answers it by itself,
 // without waking the object, and remembers when it last did.
@@ -28,6 +33,8 @@ interface Peer {
 // Attachment is what we know about a connection. A dropped one has null.
 interface Attachment {
   since: number;
+  ip?: string; // until registered
+  code?: string; // SHA-256 of the owner key or invite it presented, if any
   nonce?: string; // base64; set until the client answers the challenge
   peer?: Peer; // set once registered
 }
@@ -35,14 +42,18 @@ interface Attachment {
 export class Room extends DurableObject<Env> {
   protected maxClients = 1000; // open connections, registered or not
   protected handshakeTimeout = 10_000;
+  protected open = false; // tests only: let anyone in
   protected silenceTimeout = 90_000; // clients ping every 25 s
   protected sweepInterval = 5 * 60_000;
 
   // Losing this to eviction is harmless: 10 idle seconds refill the bucket anyway.
   private buckets = new WeakMap<WebSocket, { tokens: number; at: number }>();
 
+  protected members: Members;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.members = new Members(ctx.storage.sql);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
   }
 
@@ -53,13 +64,26 @@ export class Room extends DurableObject<Env> {
     if ((await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Date.now() + this.sweepInterval);
     }
+    this.members.prepare();
+    const token = request.headers.get("Authorization")?.replace(/^Bearer /, "");
+    const code = token ? await sha256(token) : undefined;
+    const ip = request.headers.get("CF-Connecting-IP") ?? "";
+
+    // Anyone can get this far, so strangers must not use up the members' places.
     this.sweep();
-    if (this.connections().length >= this.maxClients) return new Response("server full\n", { status: 503 });
+    const all = this.connections();
+    const pending = all.filter(({ conn }) => !conn.peer);
+    if (pending.filter(({ conn }) => conn.ip === ip).length >= MAX_PENDING_PER_IP) {
+      return new Response("too many connections\n", { status: 429 });
+    }
+    if (all.length >= this.maxClients || pending.length >= MAX_PENDING) {
+      return new Response("server full\n", { status: 503 });
+    }
 
     const { 0: client, 1: server } = new WebSocketPair();
     const nonce = toBase64(crypto.getRandomValues(new Uint8Array(32)));
     this.ctx.acceptWebSocket(server);
-    attach(server, { since: Date.now(), nonce });
+    attach(server, { since: Date.now(), nonce, ip, code });
     send(server, "challenge", { nonce });
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -75,6 +99,7 @@ export class Room extends DurableObject<Env> {
     const msg = parse(raw);
     if (conn.peer) {
       if (msg?.type === "relay") this.relay(conn.peer.node_id, msg.data);
+      if (msg?.type === "admin_request") await this.admin(ws, conn.peer.node_id, msg.data);
       return;
     }
     if (!conn.nonce) return; // still verifying its register message
@@ -82,11 +107,14 @@ export class Room extends DurableObject<Env> {
 
     // A nonce is good for one attempt. Verifying yields to other events, so clear
     // it first.
-    attach(ws, { since: conn.since });
+    attach(ws, { since: conn.since, ip: conn.ip });
     const peer = await verifyRegister(msg.data, conn.nonce);
+    const ownerKey = await sha256(this.env.SIGNALING_TOKEN);
     if (!attachment(ws)) return; // dropped or closed meanwhile
     if (!peer) return this.reject(ws, "invalid registration");
-    this.register(ws, peer);
+    const role = this.members.admit(peer, conn.code, ownerKey) ?? (this.open ? "member" : null);
+    if (!role) return this.reject(ws, "not a member of this group", "not_member");
+    this.register(ws, peer, role);
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
@@ -102,6 +130,8 @@ export class Room extends DurableObject<Env> {
   async alarm(): Promise<void> {
     this.sweep();
     if (this.connections().length > 0) await this.ctx.storage.setAlarm(Date.now() + this.sweepInterval);
+    // Anyone can connect to a made-up group. Don't keep a trace of those.
+    else if (this.members.list().length === 0) await this.ctx.storage.deleteAll();
   }
 
   private sweep(): void {
@@ -119,7 +149,7 @@ export class Room extends DurableObject<Env> {
     });
   }
 
-  private register(ws: WebSocket, peer: Peer): void {
+  private register(ws: WebSocket, peer: Peer, role: Role): void {
     const others: Peer[] = [];
     for (const { ws: other, conn } of this.connections()) {
       if (conn.peer?.node_id === peer.node_id) {
@@ -131,8 +161,46 @@ export class Room extends DurableObject<Env> {
       }
     }
     attach(ws, { since: Date.now(), peer });
-    send(ws, "presence_snapshot", { peers: others });
+    send(ws, "presence_snapshot", { peers: others, role, group: this.ctx.storage.kv.get<string>("name") });
     this.broadcast("presence_join", { peer }, ws);
+  }
+
+  private async admin(ws: WebSocket, from: string, data: Record<string, unknown>): Promise<void> {
+    const { id, action, node_id } = data;
+    const reply = (result: object) => send(ws, "admin_response", { id, ...result });
+    if (this.members.role(from) !== "admin") return reply({ error: "only an admin can do that" });
+    switch (action) {
+      case "create_invite": {
+        const code = crypto.randomUUID().replaceAll("-", "");
+        const result = this.members.createInvite(await sha256(code));
+        return reply("error" in result ? result : { code, ...result });
+      }
+      case "cancel_invites":
+        this.members.cancelInvites();
+        return reply({});
+      case "set_group_name":
+        if (typeof data.name !== "string") return reply({ error: "a group needs a name" });
+        this.ctx.storage.kv.put("name", [...data.name].slice(0, MAX_DISPLAY_NAME).join(""));
+        return reply({});
+      case "list_members":
+        return reply({ members: this.members.list(), pending_invites: this.members.pendingInvites() });
+      case "remove_member": {
+        // Refusing this also means a group can't lose its last admin.
+        if (node_id === from) return reply({ error: "you can't remove yourself" });
+        if (typeof node_id !== "string" || !this.members.remove(node_id)) return reply({ error: "no such member" });
+        for (const { ws: target, conn } of this.connections()) {
+          if (conn.peer?.node_id === node_id) {
+            attach(target, null);
+            close(target, CLOSE_REMOVED, "removed");
+          }
+        }
+        // Sent even if they are offline: others may still hold a direct connection.
+        this.broadcast("presence_leave", { node_id, removed: true });
+        return reply({});
+      }
+      default:
+        return reply({ error: "unknown action" });
+    }
   }
 
   private relay(from: string, data: Record<string, unknown>): void {
@@ -149,8 +217,8 @@ export class Room extends DurableObject<Env> {
     }
   }
 
-  private reject(ws: WebSocket, message: string): void {
-    send(ws, "error", { message });
+  private reject(ws: WebSocket, message: string, code?: string): void {
+    send(ws, "error", { message, code });
     this.drop(ws, 1008, message);
   }
 
@@ -217,6 +285,10 @@ async function verifyRegister(data: Record<string, unknown>, nonce: string): Pro
   } catch {
     return null; // bad base64 or not a valid key
   }
+}
+
+async function sha256(s: string): Promise<string> {
+  return toBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s))));
 }
 
 /** Lowercase unpadded base32, as identity.NodeIDFromPublicKey. */

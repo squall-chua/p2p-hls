@@ -153,14 +153,14 @@ func TestRegisterRejectsBadSignature(t *testing.T) {
 }
 
 func TestTokenRequiredWhenSet(t *testing.T) {
+	if os.Getenv("SIGNALING_WORKER_URL") != "" {
+		t.Skip("the Worker checks membership instead; see TestWorkerMembership")
+	}
 	s := signalserver.New()
 	s.Token = "s3cret"
 	srv := httptest.NewServer(http.HandlerFunc(s.HandleWS))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	if base := os.Getenv("SIGNALING_WORKER_URL"); base != "" {
-		wsURL = base + "/ws"
-	}
 	for tok, want := range map[string]int{"": 401, "wrong": 401, "s3cret": 101} {
 		conn, resp, _ := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + tok}})
 		require.Equal(t, want, resp.StatusCode, "token %q", tok)

@@ -1,27 +1,23 @@
-// Entry point: checks the access token, then hands the connection to the Room.
+// Entry point: serves the join page and hands connections to the group's Room, which
+// decides who gets in. A group is at /g/<id>/; the one without an id came first.
+import { joinPage } from "./join.ts";
 import type { Room } from "./room.ts";
 
 export { Room } from "./room.ts";
 
 export interface Env {
   ROOM: DurableObjectNamespace<Room>;
-  SIGNALING_TOKEN: string;
+  SIGNALING_TOKEN: string; // the owner key: whoever connects with it becomes an admin, of a new group too
 }
 
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
     if (pathname === "/healthz") return new Response("ok\n");
-    if (pathname !== "/ws") return new Response("not found\n", { status: 404 });
+    const [, group, page] = /^(?:\/g\/([a-z0-9]{10}))?\/(ws|join)$/.exec(pathname) ?? [];
+    if (page === "join") return joinPage();
+    if (page !== "ws") return new Response("not found\n", { status: 404 });
     if (!env.SIGNALING_TOKEN) return new Response("SIGNALING_TOKEN is not set\n", { status: 503 });
-    if (!(await authorized(request, env.SIGNALING_TOKEN))) return new Response("unauthorized\n", { status: 401 });
-    return env.ROOM.getByName("main").fetch(request);
+    return env.ROOM.getByName(group ? `g/${group}` : "main").fetch(request);
   },
 } satisfies ExportedHandler<Env>;
-
-async function authorized(request: Request, token: string): Promise<boolean> {
-  // Hashing gives both sides the same length, which timingSafeEqual needs.
-  const hash = (s: string) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
-  const got = request.headers.get("Authorization") ?? "";
-  return crypto.subtle.timingSafeEqual(await hash(got), await hash("Bearer " + token));
-}

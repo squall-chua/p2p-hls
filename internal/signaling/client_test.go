@@ -262,3 +262,29 @@ func TestSupersededClientStaysOffline(t *testing.T) {
 	}
 	require.NoError(t, cur.SendRelay(id.NodeID(), nil), "newer client is unaffected")
 }
+
+// A node opened before its server is up must come online by itself.
+func TestOpenConnectsOnceServerIsUp(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+	id, _ := identity.Generate()
+	c := signaling.Open(context.Background(), "ws://"+addr+"/ws", id, "a", "")
+	defer c.Close()
+	require.Error(t, c.Err())
+	changed := make(chan struct{}, 10)
+	c.SetOnPresenceChange(func() { changed <- struct{}{} })
+
+	l, err = net.Listen("tcp", addr)
+	require.NoError(t, err)
+	srv := &http.Server{Handler: http.HandlerFunc(signalserver.New().HandleWS)}
+	defer srv.Close()
+	go srv.Serve(l)
+	require.Eventually(t, func() bool { return c.Err() == nil }, 5*time.Second, 10*time.Millisecond)
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("coming online must notify the UI")
+	}
+}
