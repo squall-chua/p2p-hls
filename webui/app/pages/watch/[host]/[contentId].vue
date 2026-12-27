@@ -14,8 +14,8 @@ const bridge = useBridge()
 const toast = useToast()
 const host = route.params.host as string
 const cid = route.params.contentId as string
-// role depends on whether host is this node; in dev the bootstrap nodeId is
-// empty, so resolve self async in onMounted before deciding the role.
+// Someone else's video is a party only if this node has joined one; otherwise you watch
+// it alone. That, and in dev our own nodeId, has to be asked for, so onMounted decides.
 const role = ref<Role>('solo')
 
 const title = ref('')
@@ -199,7 +199,11 @@ function sendDanmaku() {
 
 onMounted(async () => {
   const isSelf = host === (await bridge.resolveSelf()).nodeId
-  role.value = !isSelf ? 'viewer' : (route.query.party ? 'host' : 'solo')
+  if (isSelf) role.value = route.query.party ? 'host' : 'solo'
+  else {
+    const p = await bridge.currentParty()
+    role.value = p.active && p.role === 'viewer' && p.host === host && p.contentId === cid ? 'viewer' : 'solo'
+  }
   handle = attachPlayer({
     video: video.value!,
     src: bridge.streamURL(host, cid),

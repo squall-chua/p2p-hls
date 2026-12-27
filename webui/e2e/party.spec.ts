@@ -184,6 +184,24 @@ test('remote viewer gets the poster and the subtitle track', async ({ browser })
   })).toContain('hello subtitle')
 })
 
+// Without a party there is no host to press play, so you have the controls yourself.
+test("someone else's video plays without a party", async ({ browser }) => {
+  const viewer = new URL(cluster.viewerURL)
+  const page = await (await browser.newContext()).newPage()
+  await page.request.post(`${viewer.origin}/api/party/leave`, { // left in one by an earlier test
+    headers: { Authorization: `Bearer ${viewer.searchParams.get('token')}` },
+  })
+  await page.goto(`${viewer.origin}/peer/${cluster.hostNodeId}`)
+  await page.locator(`a[href="/watch/${cluster.hostNodeId}/${cluster.contentId}"]`).first().click()
+  const video = page.locator('video')
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2)
+  await video.click({ position: { x: 200, y: 200 } })
+  await expect.poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime), { timeout: 5000 }).toBeGreaterThan(1)
+  await expect(video).toHaveJSProperty('controls', true)
+  await expect(page.getByRole('button', { name: 'Leave', exact: true })).toHaveCount(0)
+  await page.close()
+})
+
 // Until ffmpeg is done, the playlist has no end, which is how a live broadcast looks;
 // a player joins those near the newest Segment.
 test('a video that is still being converted starts at the beginning', async ({ browser }) => {
