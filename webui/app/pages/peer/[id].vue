@@ -21,9 +21,7 @@ const id = route.params.id as string
 
 const titles = ref<TitleView[]>([])
 const { peers, nameOf } = useGroup()
-// Keep the name on screen if they go offline while we are here.
-const name = ref(nameOf(id))
-watch(peers, () => { name.value = nameOf(id) || name.value })
+const name = computed(() => nameOf(id))
 const who = computed(() => name.value || 'them')
 const online = computed(() => peers.value.some((p) => p.nodeId === id))
 const denied = ref(false)

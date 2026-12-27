@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/squall-chua/p2p-hls/internal/app"
+	"github.com/squall-chua/p2p-hls/internal/bridge"
 	"github.com/squall-chua/p2p-hls/internal/catalog"
 	"github.com/squall-chua/p2p-hls/internal/identity"
 	"github.com/squall-chua/p2p-hls/internal/library"
@@ -77,4 +78,11 @@ func TestNodeBrowseDeniedThenApprovedFlow(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, titles, 1)
 	require.Equal(t, "Film", titles[0].GetDisplayTitle())
+
+	// Their name stays when they leave.
+	require.NoError(t, viewer.Close())
+	require.Eventually(t, func() bool { return !host.Sees(idViewer.NodeID()) }, 5*time.Second, 25*time.Millisecond)
+	approved, err := host.Approvals()
+	require.NoError(t, err)
+	require.Equal(t, []bridge.PeerView{{NodeID: string(idViewer.NodeID()), DisplayName: "viewer"}}, approved)
 }

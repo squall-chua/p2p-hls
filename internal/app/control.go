@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"github.com/squall-chua/p2p-hls/internal/bridge"
 	"github.com/squall-chua/p2p-hls/internal/identity"
@@ -83,6 +84,11 @@ func (n *Node) Members(ctx context.Context) (bridge.MembersView, error) {
 	if err != nil {
 		return bridge.MembersView{}, err
 	}
+	known := make([]bridge.PeerView, 0, len(resp.Members))
+	for _, m := range resp.Members {
+		known = append(known, bridge.PeerView{NodeID: m.NodeID, DisplayName: m.DisplayName})
+	}
+	n.rememberNames(known)
 	out := bridge.MembersView{PendingInvites: resp.PendingInvites, Members: make([]bridge.MemberView, 0, len(resp.Members))}
 	for _, m := range resp.Members {
 		self := m.NodeID == string(n.self.NodeID())
@@ -181,17 +187,53 @@ func (n *Node) Approvals() ([]bridge.PeerView, error) {
 	if err != nil {
 		return nil, err
 	}
-	online := make(map[string]bridge.PeerView)
-	for _, p := range n.Presence() {
-		online[p.NodeID] = p
-	}
+	names := n.Names()
 	out := make([]bridge.PeerView, 0, len(ids))
 	for _, id := range ids {
-		p := online[id]
-		p.NodeID = id
-		out = append(out, p)
+		out = append(out, bridge.PeerView{NodeID: id, DisplayName: names[id], Online: n.Sees(identity.NodeID(id))})
 	}
 	return out, nil
+}
+
+// Names returns the last known display name of everyone seen so far, since presence
+// only has those of who is online.
+func (n *Node) Names() map[string]string {
+	n.mu.Lock()
+	svc := n.catalog
+	n.mu.Unlock()
+	names := map[string]string{}
+	if svc != nil {
+		known, err := svc.Names()
+		if err != nil {
+			slog.Warn("can't read the names of people who are offline", "err", err)
+		} else {
+			names = known
+		}
+	}
+	for _, p := range n.Presence() {
+		if p.DisplayName != "" {
+			names[p.NodeID] = p.DisplayName
+		}
+	}
+	return names
+}
+
+func (n *Node) rememberNames(people []bridge.PeerView) {
+	n.mu.Lock()
+	svc := n.catalog
+	n.mu.Unlock()
+	if svc == nil {
+		return
+	}
+	for _, p := range people {
+		if p.DisplayName == "" {
+			continue
+		}
+		if err := svc.RememberName(p.NodeID, p.DisplayName); err != nil {
+			slog.Warn("can't remember a name", "err", err)
+			return
+		}
+	}
 }
 
 func (n *Node) LeaveParty() { n.party.LeaveParty() }

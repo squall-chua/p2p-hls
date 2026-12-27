@@ -150,6 +150,12 @@ func (s *Service) Revoke(node identity.NodeID) error {
 	return s.store.RemoveApproval(string(node))
 }
 
+// RememberName keeps a Node's display name for when it is offline.
+func (s *Service) RememberName(node, name string) error { return s.store.RememberName(node, name) }
+
+// Names returns the last known display name of every Node seen so far.
+func (s *Service) Names() (map[string]string, error) { return s.store.Names() }
+
 // Approvals lists the Nodes approved from the UI.
 func (s *Service) Approvals() ([]string, error) { return s.store.Approvals() }
 

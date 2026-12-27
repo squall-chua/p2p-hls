@@ -94,6 +94,7 @@ export function useBridge() {
     // resolveSelf yields this node's identity, falling back to /api/self in dev
     // (empty bootstrap nodeId) and memoizing so consumers share one fetch.
     resolveSelf: () => (selfPromise ??= resolveIdentity({ nodeId, name }, () => api<Self>('/api/self'))),
+    names: () => api<Record<string, string>>('/api/names'), // also of people who are offline
     presence: () => api<Peer[]>('/api/presence'),
     library: () => api<any[]>('/api/library'),
     // prepareTitle has a video that is still pending read next, and waits for its contentId.

@@ -106,8 +106,13 @@ func NewNode(ctx context.Context, self *identity.Identity, displayName string, c
 	n.party = newPartyCoordinator(n, self.NodeID(), party.RealClock(), party.DefaultConfig())
 	n.hub = newHub()
 	n.party.onAudience = func() { n.hub.publish(Event{Type: "audience"}) }
-	n.party.onPartyEnded = func() { n.hub.publish(Event{Type: "party-ended"}) }
-	client.SetOnPresenceChange(func() { n.hub.publish(Event{Type: "presence"}) })
+	n.party.onPartyEnded = func() {
+		n.hub.publish(Event{Type: "party-ended"})
+	}
+	client.SetOnPresenceChange(func() {
+		n.rememberNames(n.Presence())
+		n.hub.publish(Event{Type: "presence"})
+	})
 	client.SetOnRemoved(n.dropPeer)
 	go n.routeRelays()
 	return n, nil
@@ -413,6 +418,7 @@ func (n *Node) SetCatalog(svc *catalog.Service) {
 	n.mu.Unlock()
 	svc.SetPartyProvider(n.party)
 	n.party.setAllowed(svc.Allowed)
+	n.rememberNames(n.Presence()) // of those who were here before the catalog
 }
 
 // SetIndexer lets the UI see and hurry what is still being indexed.
@@ -544,12 +550,7 @@ func (n *Node) PendingRequests() []bridge.RequestView {
 	if svc == nil {
 		return nil
 	}
-	names := make(map[string]string)
-	for _, p := range n.Presence() {
-		if p.DisplayName != "" {
-			names[p.NodeID] = p.DisplayName
-		}
-	}
+	names := n.Names()
 	pend := svc.Requests().Pending()
 	out := make([]bridge.RequestView, 0, len(pend))
 	for _, pr := range pend {

@@ -441,6 +441,7 @@ for scripting/automation.
 | `POST /api/show` | Bring the UI to the front. |
 | `POST /api/quit` | Stop the program. |
 | `GET /api/presence` | Online Peers. |
+| `GET /api/names` | The last known name of everyone seen so far, by Node ID. |
 | `GET /api/library` | This Node's own shared Titles. Those not read yet have a `pendingId` instead of a `contentId`. |
 | `POST /api/library/prepare` | Read a pending Title next (`{"pendingId": "..."}`); answers with its `contentId` when done. |
 | `GET /api/peers/{id}/catalog` | A Peer's access-filtered Catalog. |

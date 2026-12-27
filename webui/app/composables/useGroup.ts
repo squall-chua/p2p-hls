@@ -6,12 +6,13 @@ import { useLiveData } from './useLiveData'
 export function useGroup() {
   const bridge = useBridge()
   const peers = useState<Peer[]>('peers', () => [])
+  const names = useState<Record<string, string>>('names', () => ({}))
   const status = useState<Status | null>('status', () => null) // null until first loaded
   const requestCount = useState('requestCount', () => 0)
   const groups = useState<Group[]>('groups', () => [])
 
   async function refresh() {
-    [peers.value, status.value] = await Promise.all([bridge.presence(), bridge.status()])
+    [peers.value, status.value, names.value] = await Promise.all([bridge.presence(), bridge.status(), bridge.names()])
   }
   async function refreshRequests() {
     requestCount.value = (await bridge.requests()).length
@@ -27,6 +28,6 @@ export function useGroup() {
     live.start()
     await Promise.all([refresh(), refreshRequests(), refreshGroups()])
   }
-  const nameOf = (id: string) => peers.value.find((p) => p.nodeId === id)?.displayName ?? ''
+  const nameOf = (id: string) => peers.value.find((p) => p.nodeId === id)?.displayName || names.value[id] || ''
   return { peers, status, requestCount, groups, refreshGroups, nameOf, start, stop: live.stop }
 }

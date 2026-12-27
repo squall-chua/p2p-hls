@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS hashes (
 CREATE TABLE IF NOT EXISTS approvals (
 	node_id TEXT PRIMARY KEY
 );
+CREATE TABLE IF NOT EXISTS names (
+	node_id TEXT PRIMARY KEY,
+	name    TEXT NOT NULL
+);
 `
 
 // OpenStore opens (creating if needed) the SQLite index at path.
@@ -151,6 +155,31 @@ func (s *Store) AddApproval(nodeID string) error {
 func (s *Store) RemoveApproval(nodeID string) error {
 	_, err := s.db.Exec(`DELETE FROM approvals WHERE node_id = ?`, nodeID)
 	return err
+}
+
+// RememberName keeps a Node's display name for when it is offline.
+func (s *Store) RememberName(nodeID, name string) error {
+	_, err := s.db.Exec(`INSERT INTO names (node_id, name) VALUES (?, ?)
+		ON CONFLICT(node_id) DO UPDATE SET name = excluded.name WHERE name != excluded.name`, nodeID, name)
+	return err
+}
+
+// Names returns the last known display name of every Node seen so far.
+func (s *Store) Names() (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT node_id, name FROM names`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		out[id] = name
+	}
+	return out, rows.Err()
 }
 
 // Get returns the Title with the given Content ID.

@@ -11,8 +11,9 @@ const approvals = ref<Approval[]>([])
 const members = ref<Members | null>(null) // admins only
 
 async function load() {
-  [requests.value, approvals.value] = await Promise.all([bridge.requests(), bridge.approvals()])
+  // First, because the app learns the names of people who are offline from it.
   members.value = (await bridge.status()).role === 'admin' ? await bridge.members().catch(() => members.value) : null
+  ;[requests.value, approvals.value] = await Promise.all([bridge.requests(), bridge.approvals()])
 }
 const { busy, run } = useAction(load)
 

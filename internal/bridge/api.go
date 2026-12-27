@@ -91,6 +91,7 @@ type Control interface {
 	Members(ctx context.Context) (MembersView, error)
 	RemoveMember(ctx context.Context, nodeID string) error
 	Presence() []PeerView
+	Names() map[string]string // by Node ID, also of those who are offline
 	Library() ([]TitleView, error)
 	// PrepareTitle reads a pending Title ahead of the others and returns its Content ID.
 	PrepareTitle(ctx context.Context, pendingID string) (contentID string, err error)
@@ -216,6 +217,8 @@ func (b *Bridge) handleAPI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case path == "self" && r.Method == http.MethodGet:
 		writeJSON(w, c.Self())
+	case path == "names" && r.Method == http.MethodGet:
+		writeJSON(w, c.Names())
 	case path == "presence" && r.Method == http.MethodGet:
 		writeJSON(w, c.Presence())
 	case path == "library" && r.Method == http.MethodGet:

@@ -62,6 +62,7 @@ func (f *fakeControl) Catalog(_ context.Context, _ string) ([]bridge.TitleView, 
 func (f *fakeControl) LiveParties(_ context.Context, _ string) ([]bridge.LivePartyView, error) {
 	return f.parties, f.partyErr
 }
+func (f *fakeControl) Names() map[string]string { return nil }
 func (f *fakeControl) RequestAccess(_ context.Context, _, msg string) error {
 	f.reqMsg = msg
 	return nil

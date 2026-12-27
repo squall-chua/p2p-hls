@@ -99,3 +99,19 @@ func TestIndexWithOldContentIDsIsFilledAgain(t *testing.T) {
 	require.NoError(t, db.Close())
 	require.Equal(t, 0, count())
 }
+
+func TestNamesSurviveReopeningAndFollowRenames(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	for _, name := range []string{"Bob", "Bobby"} {
+		store, err := library.OpenStore(path)
+		require.NoError(t, err)
+		require.NoError(t, store.RememberName("n1", name))
+		require.NoError(t, store.Close())
+	}
+	store, err := library.OpenStore(path)
+	require.NoError(t, err)
+	defer store.Close()
+	names, err := store.Names()
+	require.NoError(t, err)
+	require.Equal(t, map[string]string{"n1": "Bobby"}, names)
+}
