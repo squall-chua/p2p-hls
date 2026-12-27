@@ -28,6 +28,7 @@ func TestServiceAccessGatesStreaming(t *testing.T) {
 	_, _, err = svc.OpenFile(bob, cid)
 	require.ErrorIs(t, err, peer.ErrDenied)
 
+	require.False(t, svc.Watched())
 	policy.AddAllow(bob)
 	data, ct, _, err := svc.Playlist(bob, cid, "playlist.m3u8")
 	require.NoError(t, err)
@@ -39,6 +40,7 @@ func TestServiceAccessGatesStreaming(t *testing.T) {
 		seg, e := svc.Segment(bob, cid, "seg00000.ts")
 		return e == nil && len(seg) > 0
 	}, 3*time.Second, 20*time.Millisecond)
+	require.True(t, svc.Watched())
 }
 
 func TestLocalServeBypassesPolicy(t *testing.T) {

@@ -280,6 +280,7 @@ used. All keys:
 | `block_list` | []string | `[]` | Node IDs always denied. |
 | `data_dir` | string | the config dir | Where `library.db` and `cache/` are stored. |
 | `cache_max_gb` | number | `2` | Size limit for cached HLS renditions. Idle ones are also dropped after 6 hours. A title watched in the last 30 minutes is never evicted, so usage can exceed the limit. |
+| `check_updates` | bool | `true` | Ask GitHub for a newer version after starting and once a day, and on Windows download it. |
 
 ```toml
 [[turn_servers]]
@@ -382,6 +383,12 @@ uses real bandwidth. To run without Docker, see
 The server limits total connections and per-connection message size and rate, but not connections
 per IP address; add that in your proxy or firewall if the server is public.
 
+The Windows app updates itself: it downloads a newer release in the background and installs it
+when the User presses **Restart to update**, or the next time it starts. If the new version
+doesn't open, the old one comes back. Other systems only get a notice with a link. Updates are
+signed, and the app installs nothing else, so run `deploy/update-key.sh` once before the first
+release, commit `internal/update/release.pub`, and keep a backup of the key.
+
 Pushing a `v*` tag builds the downloads for Windows, macOS and Linux plus a signaling server
 image ([.github/workflows/release.yml](.github/workflows/release.yml)). All Nodes in a group must
 run the same protocol version, so upgrade them and the server together.
@@ -440,6 +447,7 @@ for scripting/automation.
 | `GET /api/browse?path=` | List folders on this computer, for choosing one to share. |
 | `GET /api/run` | Changes each time the Node restarts. |
 | `POST /api/show` | Bring the UI to the front. |
+| `GET /api/update`, `POST /api/update` | A newer version, if there is one; restart into it once it is downloaded (Windows). |
 | `POST /api/quit` | Stop the program. |
 | `GET /api/presence` | Online Peers. |
 | `GET /api/names` | The last known name of everyone seen so far, by Node ID. |

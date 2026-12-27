@@ -32,6 +32,7 @@ type Config struct {
 	BlockList         []string     `toml:"block_list"`
 	DataDir           string       `toml:"data_dir"`
 	CacheMaxGB        float64      `toml:"cache_max_gb"`
+	CheckUpdates      bool         `toml:"check_updates"` // asks GitHub once a day
 }
 
 // TURNServer is a relay for peers that can't connect directly.
@@ -68,6 +69,7 @@ func defaults() Config {
 		STUNServers:       []string{"stun:stun.l.google.com:19302"},
 		DefaultVisibility: "restricted",
 		CacheMaxGB:        2,
+		CheckUpdates:      true,
 	}
 }
 

@@ -31,8 +31,10 @@ func (f *fakeShell) SetFolders(folders []string) error {
 func (f *fakeShell) ListFolders(path string) (bridge.FolderListing, error) {
 	return bridge.FolderListing{Path: path}, nil
 }
-func (f *fakeShell) Quit() { f.quit = true }
-func (f *fakeShell) Show() { f.shown = true }
+func (f *fakeShell) Update() bridge.UpdateView { return bridge.UpdateView{} }
+func (f *fakeShell) InstallUpdate() bool       { return false }
+func (f *fakeShell) Quit()                     { f.quit = true }
+func (f *fakeShell) Show()                     { f.shown = true }
 func (f *fakeShell) Groups() ([]bridge.GroupView, error) {
 	return []bridge.GroupView{{ID: "wss://x/ws", Name: "Film club", Current: true}}, nil
 }

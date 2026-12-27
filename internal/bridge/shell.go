@@ -23,6 +23,17 @@ type Shell interface {
 	// Show brings the UI to the front.
 	Show()
 	Quit()
+	Update() UpdateView
+	// InstallUpdate restarts the program as the new version, if that is ready.
+	InstallUpdate() bool
+}
+
+// UpdateView is a newer version of the program; Version is empty if there is none.
+type UpdateView struct {
+	Version string `json:"version"`
+	Ready   bool   `json:"ready"` // downloaded; otherwise the User has to get it from Notes
+	Notes   string `json:"notes"`
+	Watched bool   `json:"watched"` // someone is watching from us, which a restart stops
 }
 
 // GroupView is a group the User has joined.
@@ -96,6 +107,14 @@ func handleShell(w http.ResponseWriter, r *http.Request, path string, s Shell) b
 	case "POST quit":
 		w.WriteHeader(http.StatusOK)
 		s.Quit()
+	case "GET update":
+		writeJSON(w, s.Update())
+	case "POST update":
+		if !s.InstallUpdate() {
+			http.Error(w, "the update isn't ready", http.StatusConflict)
+			return true
+		}
+		w.WriteHeader(http.StatusOK)
 	default:
 		return false
 	}

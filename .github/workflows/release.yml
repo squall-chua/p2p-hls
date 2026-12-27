@@ -42,6 +42,15 @@ jobs:
           build linux amd64 signal-server signal-server signal-server-Linux-x64
           build linux arm64 signal-server signal-server signal-server-Linux-arm64
           deploy/windows/package.sh "$GITHUB_REF_NAME" out
+      - name: sign the update for the app
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/key.pem")
+          deploy/sign-update.sh "$GITHUB_REF_NAME" out "$RUNNER_TEMP/key.pem"
+          rm "$RUNNER_TEMP/key.pem"
+      - name: checksums
+        run: |
           (cd out && sha256sum -- * > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .)
       - name: publish release
         env:

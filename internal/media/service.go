@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/squall-chua/p2p-hls/internal/catalog"
@@ -18,6 +19,7 @@ import (
 type Service struct {
 	engine *Engine
 	policy *catalog.Policy
+	served atomic.Int64 // when a Peer last got a Segment, unix seconds
 }
 
 // NewService wires the Engine and Policy.
@@ -51,7 +53,14 @@ func (s *Service) Segment(remote identity.NodeID, contentID, name string) ([]byt
 		return nil, err
 	}
 	s.touch(contentID)
+	s.served.Store(time.Now().Unix())
 	return data, nil
+}
+
+// Watched reports whether a Peer seems to be watching from us. Players fetch about
+// half a minute ahead, so one that is paused or done stops counting after a while.
+func (s *Service) Watched() bool {
+	return time.Since(time.Unix(s.served.Load(), 0)) < time.Minute
 }
 
 // LocalPlaylist serves a playlist for the owner's own playback — no access check.

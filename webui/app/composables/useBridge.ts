@@ -19,6 +19,7 @@ export interface SetupAnswers extends GroupRequest { displayName: string; shared
 export interface Self { nodeId: string; displayName: string }
 export interface CurrentParty { active: boolean; role: string; host: string; contentId: string; title: string; viewers: number }
 export interface Party { host: string; hostName: string; contentId: string; title: string; viewers: number }
+export interface Update { version: string; ready: boolean; notes: string; watched: boolean }
 export interface Approval { nodeId: string; displayName: string; online: boolean }
 export interface AccessRequest { nodeId: string; displayName: string; message: string }
 
@@ -74,6 +75,8 @@ export function useBridge() {
     joinGroup: (req: GroupRequest) => api<void>('/api/groups/join', { method: 'POST', body: JSON.stringify(req) }),
     switchGroup: (id: string) => api<void>('/api/groups/switch', { method: 'POST', body: JSON.stringify({ id }) }),
     forgetGroup: (id: string) => api<void>('/api/groups/forget', { method: 'POST', body: JSON.stringify({ id }) }),
+    update: () => api<Update>('/api/update'),
+    installUpdate: () => api<void>('/api/update', { method: 'POST' }),
     quit: () => api<void>('/api/quit', { method: 'POST' }),
     run,
     // untilRestarted resolves once the app has started again after run `before`,

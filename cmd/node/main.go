@@ -17,6 +17,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/squall-chua/p2p-hls/internal/identity"
 	"github.com/squall-chua/p2p-hls/internal/library"
 	"github.com/squall-chua/p2p-hls/internal/media"
+	"github.com/squall-chua/p2p-hls/internal/update"
 )
 
 const cacheIdleTTL = 6 * time.Hour
@@ -73,10 +75,21 @@ func main() {
 		}
 		return
 	}
-	defer os.Remove(instance)
 	if windowed != "" {
 		logToFile(filepath.Join(configDir, "log.txt"))
 	}
+	updater := newUpdater(configDir)
+	exe := updater.Program()
+	if staged, v := updater.Waiting(); staged != "" { // downloaded last time
+		if installUpdate(exe, staged, instance, os.Args[1:], startLimit) {
+			return // leaving instance: it is the new one's now
+		}
+		updater.MarkFailed(v)
+		if url, err := claimInstance(instance, string(id.NodeID())); err != nil || url != "" {
+			fatal(errors.Join(errors.New("can't go on after a failed update"), err))
+		}
+	}
+	defer func() { os.Remove(instance) }()
 	useBundledTools()
 	if !canShare() {
 		slog.Warn("ffmpeg or ffprobe not found; your library can't be indexed or streamed")
@@ -96,22 +109,43 @@ func main() {
 		configDir:    configDir,
 		configPath:   filepath.Join(configDir, "config.toml"),
 		instance:     instance,
+		updater:      updater,
 	}
+	go updater.Run(ctx, p.checkUpdates)
 	if windowed != "" {
 		startTray(p.showUI, stop)
 	}
+	stopped := make(chan struct{})
 	context.AfterFunc(ctx, func() {
 		// Closing takes a moment. If something is stuck, don't stay behind unseen.
-		time.Sleep(quitTimeout)
+		select {
+		case <-stopped:
+			return
+		case <-time.After(quitTimeout):
+		}
 		slog.Error("something didn't stop in time; quitting anyway")
 		os.Remove(instance)
 		os.Exit(1)
 	})
 	err = p.main()
+	close(stopped)
 	stop() // a second interrupt kills us immediately
 	if err != nil {
 		os.Remove(instance) // fatal skips the deferred calls
 		fatal(err)
+	}
+	if p.updating.Load() {
+		v, _ := updater.Latest()
+		if installUpdate(exe, updater.Staged(), instance, os.Args[1:], startLimit) {
+			instance = "" // the file is the new one's now; leave it
+			return
+		}
+		updater.MarkFailed(v)
+		os.Remove(instance)
+		instance = "" // likewise
+		if err := exec.Command(exe, os.Args[1:]...).Start(); err != nil {
+			fatal(err)
+		}
 	}
 }
 
@@ -129,11 +163,14 @@ type program struct {
 	configDir    string
 	configPath   string
 	instance     string
+	updater      *update.Updater
+	updating     atomic.Bool // quit to start the new version
 
 	mu      sync.Mutex
 	run     int64
 	url     string
 	node    *app.Node // nil during first run
+	media   *media.Service
 	folders []string
 	restart context.CancelFunc
 }
@@ -362,7 +399,8 @@ func (p *program) runNode() error {
 	go engine.RunEviction(int64(cfg.CacheMaxGB*(1<<30)), cacheIdleTTL)
 	node.SetCatalog(catalogSvc)
 	node.SetIndexer(scanner)
-	node.SetMedia(media.NewService(engine, policy))
+	mediaSvc := media.NewService(engine, policy)
+	node.SetMedia(mediaSvc)
 
 	if len(cfg.SharedFolders) > 0 {
 		fmt.Printf("Library: indexing %v in the background\n", cfg.SharedFolders)
@@ -378,7 +416,7 @@ func (p *program) runNode() error {
 
 	p.mu.Lock()
 	p.run = time.Now().UnixNano() / 1000 // microseconds fit a JavaScript number
-	p.node, p.folders, p.restart = node, cfg.SharedFolders, cancel
+	p.node, p.media, p.folders, p.restart = node, mediaSvc, cfg.SharedFolders, cancel
 	p.mu.Unlock()
 
 	br := bridge.New(node, p.token)

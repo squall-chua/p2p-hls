@@ -322,3 +322,23 @@ test('the volume goes beyond 100%', async ({ browser }) => {
   await expect(slider).toHaveValue('0')
   await page.close()
 })
+
+test('restarting into an update takes a second press while someone is watching', async ({ browser }) => {
+  const page = await (await browser.newContext()).newPage()
+  let watched = false
+  let installs = 0
+  await page.route('**/api/update', (route) => {
+    if (route.request().method() === 'POST') { installs++; return route.fulfill({ body: '' }) }
+    return route.fulfill({ json: { version: 'v9.8.7', ready: true, notes: 'https://example.com/', watched } })
+  })
+  await page.goto(cluster.hostURL)
+  await expect(page.getByText('Version 9.8.7 is ready')).toBeVisible()
+  watched = true // since the page asked
+  await page.getByRole('button', { name: 'Restart to update' }).click()
+  await expect(page.getByText('Someone is watching from you.')).toBeVisible()
+  expect(installs).toBe(0)
+  await page.getByRole('button', { name: 'Restart anyway' }).click()
+  await expect(page.getByText('Updating.')).toBeVisible()
+  await expect.poll(() => installs).toBe(1)
+  await page.close()
+})
