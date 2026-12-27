@@ -1,4 +1,4 @@
-// Harness for the non-blocking Playwright smoke. Boots a real signal-server and
+// Harness for the Playwright smoke. Boots a real signal-server and
 // two real Go nodes (host + viewer), generates a sample clip, and surfaces the
 // bridge URLs + ids the spec needs. No mocks: this exercises the actual WebRTC /
 // catalog / party path between two processes.
@@ -45,8 +45,8 @@ function generateClip(dir: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const ff = spawn('ffmpeg', [
       '-y',
-      '-f', 'lavfi', '-i', 'testsrc=duration=2:size=320x240:rate=15',
-      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2',
+      '-f', 'lavfi', '-i', 'testsrc=duration=20:size=320x240:rate=15',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20',
       '-c:v', 'libx264', '-c:a', 'aac', '-shortest', out,
     ], { stdio: 'ignore' })
     ff.on('error', reject)
@@ -115,6 +115,7 @@ export async function startCluster(): Promise<Cluster> {
   }
 
   await generateClip(sampleDir)
+  writeFileSync(path.join(sampleDir, 'clip.eng.srt'), '1\n00:00:00,000 --> 00:00:30,000\nhello subtitle\n')
 
   writeFileSync(path.join(hostCfg, 'config.toml'),
     `signaling_url = "${SIGNALING_URL}"\n`
@@ -145,8 +146,13 @@ export async function startCluster(): Promise<Cluster> {
     // Resolve the host's contentId via its own library API.
     const token = tokenFrom(host.url)
     const base = new URL(host.url).origin
-    const res = await fetch(`${base}/api/library`, { headers: { Authorization: `Bearer ${token}` } })
-    const titles = (await res.json()) as Array<{ contentId: string }>
+    // Indexing runs in the background after the UI is up.
+    let titles: Array<{ contentId: string }> = []
+    for (let i = 0; i < 60 && !titles.length; i++) {
+      const res = await fetch(`${base}/api/library`, { headers: { Authorization: `Bearer ${token}` } })
+      titles = (await res.json()) as Array<{ contentId: string }>
+      if (!titles.length) await new Promise((r) => setTimeout(r, 250))
+    }
     if (!titles.length) throw new Error('host library is empty; expected the sample clip')
 
     return {

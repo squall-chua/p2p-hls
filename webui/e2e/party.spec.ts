@@ -10,7 +10,7 @@ test.afterAll(async () => {
   await cluster?.teardown()
 })
 
-// This is the reliable, non-blocking integration smoke. It boots a real
+// This is the integration smoke. It boots a real
 // signal-server + two real Go nodes and drives the browser party flow up to and
 // including the cross-node Join button rendering. That alone exercises the full
 // stack: bridge bootstrap injection, the host's library + StartParty, two nodes
@@ -93,4 +93,19 @@ test('viewer joins the party and syncs cross-node', async ({ browser }) => {
   await expect(viewerPage.getByText(/Synced/)).toBeVisible({ timeout: 30_000 })
   // 1 remote viewer joined => the host's AudienceStrip shows "1 watching".
   await expect(hostPage.getByText(/1 watching/)).toBeVisible({ timeout: 30_000 })
+})
+
+// The player loads the master playlist, so the sidecar subtitle must show up as a
+// track with cues, for a remote Viewer as well as the owner.
+test('remote viewer gets the poster and the subtitle track', async ({ browser }) => {
+  const viewerBase = new URL(cluster.viewerURL).origin
+  const page = await (await browser.newContext()).newPage()
+  await page.goto(`${viewerBase}/peer/${cluster.hostNodeId}`)
+  await expect(page.locator('img[src$="/thumb.jpg"]').first()).toHaveJSProperty('naturalWidth', 480)
+
+  await page.goto(`${viewerBase}/watch/${cluster.hostNodeId}/${cluster.contentId}`)
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => {
+    const t = [...v.textTracks].find((t) => t.language === 'eng')
+    return [...(t?.cues ?? [])].map((c) => (c as VTTCue).text)
+  })).toContain('hello subtitle')
 })

@@ -9,8 +9,10 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/squall-chua/p2p-hls/internal/app"
@@ -21,12 +23,26 @@ import (
 	"github.com/squall-chua/p2p-hls/internal/media"
 )
 
+const cacheIdleTTL = 6 * time.Hour
+
+var version = "dev" // set with -ldflags "-X main.version=..."
+
 func main() {
-	name := flag.String("name", "anonymous", "display name")
+	name := flag.String("name", "", "display name (overrides display_name in config.toml)")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	noOpen := flag.Bool("no-open", false, "do not open the browser")
 	bridgeAddr := flag.String("bridge-addr", "127.0.0.1:0", "loopback bridge bind address")
 	configFlag := flag.String("config-dir", "", "base dir for identity, config.toml, library db + cache (default: OS config dir)")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+	for _, bin := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			slog.Warn(bin + " not found on PATH; your library can't be indexed or streamed")
+		}
+	}
 
 	configDir := *configFlag
 	if configDir == "" {
@@ -50,10 +66,22 @@ func main() {
 		fatal(err)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	if *name != "" {
+		cfg.DisplayName = *name
+	}
+	// Absolute paths keep the index valid whatever directory we're started from.
+	for i, dir := range cfg.SharedFolders {
+		if cfg.SharedFolders[i], err = filepath.Abs(dir); err != nil {
+			fatal(err)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	dialCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	node, err := app.NewNode(ctx, id, *name, cfg)
+	node, err := app.NewNode(dialCtx, id, cfg.DisplayName, cfg)
 	if err != nil {
 		fatal(err)
 	}
@@ -90,34 +118,38 @@ func main() {
 	if err := catalogSvc.LoadApprovals(); err != nil {
 		fatal(err)
 	}
+
+	// Drop anything no longer shared before peers can reach the library, then index
+	// in the background: hashing a large library takes far too long to wait for.
+	scanner := library.NewScanner(store, library.FFProbe{}, cfg.SharedFolders).
+		SetThumbnailer(cacheDir, library.FFThumbnailer{}).
+		OnChange(node.LibraryChanged)
+	if err := scanner.Prune(); err != nil {
+		fatal(err)
+	}
+	engine := media.NewEngine(store, media.ExecRunner{}, cacheDir)
+	defer engine.Close()
+	go engine.RunEviction(int64(cfg.CacheMaxGB*(1<<30)), cacheIdleTTL)
 	node.SetCatalog(catalogSvc)
+	node.SetMedia(media.NewService(engine, policy))
 
-	node.SetMedia(media.NewService(media.NewEngine(store, media.ExecRunner{}, cacheDir), policy))
-
-	// Index shared folders so the Library is populated before the UI loads.
 	if len(cfg.SharedFolders) > 0 {
-		scanCtx, scanCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		scanner := library.NewScanner(store, library.FFProbe{}, cfg.SharedFolders).
-			SetThumbnailer(cacheDir, library.FFThumbnailer{})
-		if serr := scanner.ScanOnce(scanCtx); serr != nil {
-			slog.Warn("library scan failed", "err", serr)
-		}
-		scanCancel()
-		titles, _ := store.All()
-		fmt.Printf("Library: %d title(s) indexed from %v\n", len(titles), cfg.SharedFolders)
-		// Live-watch shared folders so new/changed files appear without a restart.
+		fmt.Printf("Library: indexing %v in the background\n", cfg.SharedFolders)
+		watching := make(chan struct{})
 		go func() {
-			if werr := scanner.Watch(context.Background()); werr != nil {
+			defer close(watching)
+			if werr := scanner.Watch(ctx); werr != nil && ctx.Err() == nil {
 				slog.Warn("library watch stopped", "err", werr)
 			}
 		}()
+		defer func() { stop(); <-watching }() // before the store closes
 	}
 
 	token := app.NewToken()
 	br := bridge.New(node, token)
 	br.SetControl(node)
 	br.SetEvents(node.Events())
-	br.SetBootstrap(string(id.NodeID()), *name)
+	br.SetBootstrap(string(id.NodeID()), cfg.DisplayName)
 	br.SetPartyHandler(node.PartyWS())
 	if err := br.Start(*bridgeAddr); err != nil {
 		fatal(err)
@@ -132,7 +164,9 @@ func main() {
 	if !*noOpen {
 		_ = openBrowser(br.BaseURL())
 	}
-	select {} // serve until interrupted
+	<-ctx.Done() // serve until interrupted; the deferred closes then clean up
+	stop()       // a second interrupt kills us immediately
+	slog.Info("shutting down")
 }
 
 // openBrowser opens url in the default browser (best-effort).

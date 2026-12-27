@@ -12,7 +12,7 @@ const watching = ref<CurrentParty | null>(null)
 async function refetch(kind = 'all') {
   if (kind === 'all' || kind === 'requests') requests.value = await bridge.requests()
   if (kind === 'all' || kind === 'requests') approvals.value = await bridge.approvals()
-  if (kind === 'all') library.value = await bridge.library()
+  if (kind === 'all' || kind === 'library') library.value = await bridge.library()
   if (kind === 'all' || kind === 'now-watching') watching.value = await bridge.currentParty()
 }
 

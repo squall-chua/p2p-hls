@@ -4,6 +4,7 @@ import { refetchFor } from '../app/lib/store'
 describe('refetchFor', () => {
   it('maps event types to the snapshots to refetch', () => {
     expect(refetchFor('presence')).toContain('presence')
+    expect(refetchFor('library')).toEqual(['library'])
     expect(refetchFor('request')).toContain('requests')
     expect(refetchFor('audience')).toContain('audience')
     expect(refetchFor('audience')).toContain('now-watching')
