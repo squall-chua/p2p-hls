@@ -1,6 +1,6 @@
 # Content ID is a full-file BLAKE3 hash
 
-**Status:** accepted
+**Status:** superseded by [0009](0009-content-id-from-samples.md)
 
 A Title's Content ID is the BLAKE3 hash of its **entire** source file, not a sampled hash. Hashes are cached by `(path, size, mtime)` so rescans only hash new or changed files.
 

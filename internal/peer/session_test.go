@@ -38,10 +38,10 @@ func TestTwoSessionsHandshakeAndPing(t *testing.T) {
 	idA, _ := identity.Generate()
 	idB, _ := identity.Generate()
 
-	sessA, err := NewSession(idA, idB.NodeID(), cfg, sig)
+	sessA, err := NewSession(webrtc.NewAPI(), idA, idB.NodeID(), cfg, sig)
 	require.NoError(t, err)
 	defer sessA.Close()
-	sessB, err := NewSession(idB, idA.NodeID(), cfg, sig)
+	sessB, err := NewSession(webrtc.NewAPI(), idB, idA.NodeID(), cfg, sig)
 	require.NoError(t, err)
 	defer sessB.Close()
 
@@ -71,10 +71,10 @@ func TestPingErrorsAndCleansUpWhenNoResponse(t *testing.T) {
 	idA, _ := identity.Generate()
 	idB, _ := identity.Generate()
 
-	sessA, err := NewSession(idA, idB.NodeID(), cfg, sig)
+	sessA, err := NewSession(webrtc.NewAPI(), idA, idB.NodeID(), cfg, sig)
 	require.NoError(t, err)
 	defer sessA.Close()
-	sessB, err := NewSession(idB, idA.NodeID(), cfg, sig)
+	sessB, err := NewSession(webrtc.NewAPI(), idB, idA.NodeID(), cfg, sig)
 	require.NoError(t, err)
 	defer sessB.Close()
 

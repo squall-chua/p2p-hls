@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "p2p-hls-signaling",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-17",
+  "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "secrets": { "required": ["SIGNALING_TOKEN"] }
+}

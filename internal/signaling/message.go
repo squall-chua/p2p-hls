@@ -18,6 +18,8 @@ const (
 	TypePresenceLeave    MsgType = "presence_leave"
 	TypeRelay            MsgType = "relay"
 	TypeError            MsgType = "error"
+	TypeAdminRequest     MsgType = "admin_request"
+	TypeAdminResponse    MsgType = "admin_response"
 )
 
 // PeerInfo describes an online Node as seen via presence.
@@ -43,14 +45,24 @@ type Register struct {
 // PresenceSnapshot is the full set of other online Nodes, sent right after register.
 type PresenceSnapshot struct {
 	Peers []PeerInfo `json:"peers"`
+	// Role is RoleAdmin or RoleMember on servers that keep a member list, else "".
+	Role string `json:"role,omitempty"`
+	// Group is what the group's admin named it, if anything.
+	Group string `json:"group,omitempty"`
 }
+
+const (
+	RoleAdmin  = "admin"
+	RoleMember = "member"
+)
 
 // PresenceJoin / PresenceLeave are incremental presence updates.
 type PresenceJoin struct {
 	Peer PeerInfo `json:"peer"`
 }
 type PresenceLeave struct {
-	NodeID string `json:"node_id"`
+	NodeID  string `json:"node_id"`
+	Removed bool   `json:"removed,omitempty"` // an admin removed it from the group
 }
 
 // Relay carries an opaque payload from one Node to another. The server sets From.
@@ -63,6 +75,48 @@ type Relay struct {
 // Error is a server-reported failure.
 type Error struct {
 	Message string `json:"message"`
+	Code    string `json:"code,omitempty"`
+}
+
+// CodeNotMember is the Error code for a Node that is not in the group and brought
+// no valid invite.
+const CodeNotMember = "not_member"
+
+// AdminAction is something only an admin may ask of the server.
+type AdminAction string
+
+const (
+	ActionCreateInvite  AdminAction = "create_invite"
+	ActionCancelInvites AdminAction = "cancel_invites"
+	ActionListMembers   AdminAction = "list_members"
+	ActionRemoveMember  AdminAction = "remove_member"
+	ActionSetGroupName  AdminAction = "set_group_name"
+)
+
+// AdminRequest asks for Action. The AdminResponse carries the same ID.
+type AdminRequest struct {
+	ID     uint64      `json:"id"`
+	Action AdminAction `json:"action"`
+	NodeID string      `json:"node_id,omitempty"` // for ActionRemoveMember
+	Name   string      `json:"name,omitempty"`    // for ActionSetGroupName
+}
+
+// AdminResponse is the result; which fields are set depends on the action.
+type AdminResponse struct {
+	ID             uint64   `json:"id"`
+	Error          string   `json:"error,omitempty"`
+	Code           string   `json:"code,omitempty"`
+	ExpiresAt      int64    `json:"expires_at,omitempty"` // Unix ms
+	Members        []Member `json:"members,omitempty"`
+	PendingInvites int      `json:"pending_invites,omitempty"`
+}
+
+// Member is one Node that belongs to the group, online or not.
+type Member struct {
+	NodeID      string `json:"node_id"`
+	DisplayName string `json:"display_name"`
+	Role        string `json:"role"`
+	JoinedAt    int64  `json:"joined_at"` // Unix ms
 }
 
 type envelope struct {
@@ -88,6 +142,10 @@ func Marshal(msg any) ([]byte, error) {
 		typ = TypeRelay
 	case Error, *Error:
 		typ = TypeError
+	case AdminRequest, *AdminRequest:
+		typ = TypeAdminRequest
+	case AdminResponse, *AdminResponse:
+		typ = TypeAdminResponse
 	default:
 		return nil, fmt.Errorf("signaling: cannot marshal unknown message %T", msg)
 	}
@@ -120,6 +178,10 @@ func Unmarshal(raw []byte) (MsgType, any, error) {
 		dst = &Relay{}
 	case TypeError:
 		dst = &Error{}
+	case TypeAdminRequest:
+		dst = &AdminRequest{}
+	case TypeAdminResponse:
+		dst = &AdminResponse{}
 	default:
 		return "", nil, fmt.Errorf("signaling: unknown message type %q", env.Type)
 	}

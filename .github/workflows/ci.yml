@@ -4,6 +4,10 @@ on:
   push:
     branches: [main, "slice-*"]
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   go:
@@ -13,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.1"
+          go-version-file: go.mod
       - name: gofmt
         run: |
           unformatted=$(gofmt -l .)
@@ -21,9 +25,13 @@ jobs:
             echo "These files are not gofmt-clean:"; echo "$unformatted"; exit 1
           fi
       - name: vet
-        run: go vet ./...
+        run: go vet ./... && GOOS=windows go vet ./...
+      - name: ffmpeg (the media tests skip themselves without it)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: test (race)
         run: go test -race ./...
+      - name: known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
   webui:
     name: Web UI (build + vitest)
@@ -32,13 +40,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: install
         run: cd webui && npm ci
       - name: vitest
         run: cd webui && npx vitest run
       - name: build (nuxt generate)
         run: cd webui && npx nuxt generate
+
+  worker:
+    name: Cloudflare signaling server
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: make worker-test
 
   embed:
     name: Embedded bundle (build, blocking)
@@ -47,27 +68,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.1"
+          go-version-file: go.mod
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: build embedded UI bundle
         run: make webui
       - name: build node against the real bundle
         run: go build ./cmd/node
 
   e2e:
-    name: Playwright smoke (non-blocking)
+    name: Playwright smoke
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.25.1"
+          go-version-file: go.mod
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: build embedded UI bundle
@@ -76,8 +96,16 @@ jobs:
         run: |
           go build -o bin/node ./cmd/node
           go build -o bin/signal-server ./cmd/signal-server
+      - name: Cloudflare signaling server
+        run: cd worker && npm ci
       - name: playwright
         run: |
           cd webui
           npx playwright install --with-deps chromium
           npx playwright test
+      - name: keep the recordings of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: webui/test-results

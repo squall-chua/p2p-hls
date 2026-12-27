@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func newServiceWithTitle(t *testing.T) (*catalog.Service, *catalog.Policy, *catalog.Requests, string) {
+func newServiceWithTitle(t *testing.T) (*catalog.Service, *catalog.Policy, *catalog.Requests) {
 	t.Helper()
 	store, err := library.OpenStore(filepath.Join(t.TempDir(), "i.db"))
 	require.NoError(t, err)
@@ -25,24 +25,17 @@ func newServiceWithTitle(t *testing.T) (*catalog.Service, *catalog.Policy, *cata
 	}))
 	policy := catalog.NewPolicy(catalog.VisibilityRestricted)
 	reqs := catalog.NewRequests()
-	cache := t.TempDir()
-	return catalog.NewService(store, policy, reqs, cache, nil), policy, reqs, cache
-}
-
-func writeThumb(t *testing.T, cache, cid string, b []byte) {
-	t.Helper()
-	require.NoError(t, os.MkdirAll(filepath.Join(cache, cid), 0o700))
-	require.NoError(t, os.WriteFile(library.ThumbPath(cache, cid), b, 0o600))
+	return catalog.NewService(store, policy, reqs, nil), policy, reqs
 }
 
 func TestServiceBrowseDeniedByDefault(t *testing.T) {
-	svc, _, _, _ := newServiceWithTitle(t)
+	svc, _, _ := newServiceWithTitle(t)
 	_, err := svc.Browse(identity.NodeID("bob"))
 	require.ErrorIs(t, err, peer.ErrDenied)
 }
 
 func TestServiceBrowseAfterAllow(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	titles, err := svc.Browse(identity.NodeID("bob"))
 	require.NoError(t, err)
@@ -54,20 +47,20 @@ func TestServiceBrowseAfterAllow(t *testing.T) {
 }
 
 func TestServiceGetMetadataNotFound(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
+	svc, policy, _ := newServiceWithTitle(t)
 	policy.AddAllow(identity.NodeID("bob"))
 	_, err := svc.GetMetadata(identity.NodeID("bob"), "nope")
 	require.ErrorIs(t, err, peer.ErrNotFound)
 }
 
 func TestServiceRequestAccessRecorded(t *testing.T) {
-	svc, _, reqs, _ := newServiceWithTitle(t)
+	svc, _, reqs := newServiceWithTitle(t)
 	require.NoError(t, svc.RequestAccess(identity.NodeID("bob"), "pls"))
 	require.Equal(t, []identity.NodeID{identity.NodeID("bob")}, reqs.List())
 }
 
 func TestServiceRejectClearsPendingWithoutAllowing(t *testing.T) {
-	svc, _, reqs, _ := newServiceWithTitle(t)
+	svc, _, reqs := newServiceWithTitle(t)
 	require.NoError(t, svc.RequestAccess(identity.NodeID("bob"), "pls"))
 	svc.Reject(identity.NodeID("bob"))
 	require.Empty(t, reqs.List(), "rejected request is cleared from pending")
@@ -75,7 +68,7 @@ func TestServiceRejectClearsPendingWithoutAllowing(t *testing.T) {
 }
 
 func TestServiceGetMetadataDeniedDoesNotProbeExistence(t *testing.T) {
-	svc, _, _, _ := newServiceWithTitle(t)
+	svc, _, _ := newServiceWithTitle(t)
 	// A denied peer gets ErrDenied for an EXISTING content id (cid-1), proving the
 	// deny-check runs before the store lookup — denied peers can't probe existence.
 	_, err := svc.GetMetadata(identity.NodeID("bob"), "cid-1")
@@ -83,42 +76,6 @@ func TestServiceGetMetadataDeniedDoesNotProbeExistence(t *testing.T) {
 	// ...and the same for a missing id.
 	_, err = svc.GetMetadata(identity.NodeID("bob"), "nope")
 	require.ErrorIs(t, err, peer.ErrDenied)
-}
-
-func TestBrowseEmbedsThumbnailWhenPresent(t *testing.T) {
-	svc, policy, _, cache := newServiceWithTitle(t)
-	policy.AddAllow(identity.NodeID("bob"))
-	writeThumb(t, cache, "cid-1", []byte("JPEGBYTES"))
-
-	titles, err := svc.Browse(identity.NodeID("bob"))
-	require.NoError(t, err)
-	require.Equal(t, []byte("JPEGBYTES"), titles[0].GetThumbnail())
-}
-
-func TestBrowseOmitsThumbnailWhenAbsent(t *testing.T) {
-	svc, policy, _, _ := newServiceWithTitle(t)
-	policy.AddAllow(identity.NodeID("bob"))
-	titles, err := svc.Browse(identity.NodeID("bob"))
-	require.NoError(t, err)
-	require.Empty(t, titles[0].GetThumbnail())
-}
-
-func TestBrowseOmitsOversizeThumbnail(t *testing.T) {
-	svc, policy, _, cache := newServiceWithTitle(t)
-	policy.AddAllow(identity.NodeID("bob"))
-	writeThumb(t, cache, "cid-1", make([]byte, 65*1024)) // > 64 KB cap
-
-	titles, err := svc.Browse(identity.NodeID("bob"))
-	require.NoError(t, err)
-	require.Empty(t, titles[0].GetThumbnail())
-}
-
-func TestLibraryDoesNotEmbedThumbnail(t *testing.T) {
-	svc, _, _, cache := newServiceWithTitle(t)
-	writeThumb(t, cache, "cid-1", []byte("JPEGBYTES"))
-	titles, err := svc.Library()
-	require.NoError(t, err)
-	require.Empty(t, titles[0].GetThumbnail(), "owner library uses the local stream URL, not embedded bytes")
 }
 
 func TestLibraryReportsFolderForTitle(t *testing.T) {
@@ -132,10 +89,30 @@ func TestLibraryReportsFolderForTitle(t *testing.T) {
 		DisplayTitle: "Movie",
 		Path:         filepath.Join(root, "Movies", "Action", "x.mkv"),
 	}))
-	svc := catalog.NewService(store, catalog.NewPolicy(catalog.VisibilityRestricted), catalog.NewRequests(), t.TempDir(), []string{root})
+	svc := catalog.NewService(store, catalog.NewPolicy(catalog.VisibilityRestricted), catalog.NewRequests(), []string{root})
 
 	titles, err := svc.Library()
 	require.NoError(t, err)
 	require.Equal(t, "Movies/Action", titles[0].GetRelDir())
 	require.Equal(t, "MyMovies", titles[0].GetRootLabel())
+}
+
+func TestApprovalsSurviveRestartUntilRevoked(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "i.db")
+	bob := identity.NodeID("bob")
+	open := func() *catalog.Service { // a fresh process: new policy, same database
+		store, err := library.OpenStore(db)
+		require.NoError(t, err)
+		t.Cleanup(func() { store.Close() })
+		svc := catalog.NewService(store, catalog.NewPolicy(catalog.VisibilityRestricted), catalog.NewRequests(), nil)
+		require.NoError(t, svc.LoadApprovals())
+		return svc
+	}
+	require.NoError(t, open().Approve(bob))
+
+	svc := open()
+	require.True(t, svc.Allowed(bob))
+	require.NoError(t, svc.Revoke(bob))
+	require.False(t, svc.Allowed(bob))
+	require.False(t, open().Allowed(bob))
 }

@@ -179,6 +179,9 @@ func (pc *partyCoordinator) JoinParty(ctx context.Context, host identity.NodeID,
 				members = append(members, identity.NodeID(m.GetNodeId()))
 			}
 			ss.setPeers(members)
+			pc.mu.Lock()
+			pc.lastAudience = a.GetMembers()
+			pc.mu.Unlock()
 		}
 		ss.start()
 	}
@@ -229,8 +232,42 @@ func (pc *partyCoordinator) OnLeaveParty(remote identity.NodeID, _ string) {
 	if h == nil {
 		return
 	}
+	if _, member := h.Member(remote); !member {
+		return
+	}
 	h.Leave(remote)
 	pc.broadcastAudience(h)
+}
+
+// peerGone handles a lost connection: a Viewer leaves our party, and if it was
+// the Host of the party we're viewing, the party is over for us.
+func (pc *partyCoordinator) peerGone(remote identity.NodeID) {
+	pc.OnLeaveParty(remote, "")
+	pc.mu.Lock()
+	viewing := pc.viewer != nil && pc.viewerHost == remote
+	pc.mu.Unlock()
+	if viewing {
+		pc.OnPartyEnded(remote, nil)
+	}
+}
+
+// kick removes remote from the party we host and tells it so.
+func (pc *partyCoordinator) kick(remote identity.NodeID) {
+	pc.mu.Lock()
+	h := pc.host
+	pc.mu.Unlock()
+	if h == nil {
+		return
+	}
+	if _, member := h.Member(remote); !member {
+		return
+	}
+	if pc.send != nil {
+		_ = pc.send.sendTo(remote, &peerv1.Envelope{Body: &peerv1.Envelope_PartyEnded{
+			PartyEnded: &peerv1.PartyEnded{PartyId: h.PartyID(), Reason: "access revoked"},
+		}})
+	}
+	pc.OnLeaveParty(remote, "")
 }
 
 func (pc *partyCoordinator) OnPartyState(remote identity.NodeID, s *peerv1.PartyState) {
@@ -243,8 +280,12 @@ func (pc *partyCoordinator) OnPartyState(remote identity.NodeID, s *peerv1.Party
 	v.OnState(fromWireState(s), pc.clock.Now())
 }
 
-func (pc *partyCoordinator) OnPartyAudience(_ identity.NodeID, a *peerv1.PartyAudience) {
+func (pc *partyCoordinator) OnPartyAudience(remote identity.NodeID, a *peerv1.PartyAudience) {
 	pc.mu.Lock()
+	if pc.viewer == nil || remote != pc.viewerHost {
+		pc.mu.Unlock()
+		return // only the Host defines the Audience: it decides whom we connect to and serve
+	}
 	pc.lastAudience = a.GetMembers()
 	ss := pc.swarm
 	pc.mu.Unlock()

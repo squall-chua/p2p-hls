@@ -3,6 +3,7 @@ import { useBridge } from '~/composables/useBridge'
 import { useLiveData } from '~/composables/useLiveData'
 import { attachPlayer, type Role } from '~/lib/player'
 import { formatDrift, formatTime } from '~/lib/actuator'
+import { MAX_LEVEL, volumeOf } from '~/lib/volume'
 import { MAX_DANMAKU_LEN } from '~/lib/danmaku'
 import { expandShortcodes, matchShortcodes, activeShortcodeToken } from '~/lib/emoji'
 
@@ -17,6 +18,7 @@ const cid = route.params.contentId as string
 // empty, so resolve self async in onMounted before deciding the role.
 const role = ref<Role>('solo')
 
+const title = ref('')
 const video = ref<HTMLVideoElement>()
 const drift = ref(0)
 // viewer-only playback progress, fed from the local <video> via attachPlayer.
@@ -35,7 +37,91 @@ async function refetchAudience() {
 const overlay = ref<{ add: (d: { text: string; sender?: string }) => void }>()
 const draft = ref('')
 const danmakuInput = ref<HTMLInputElement>()
-let lastSent = 0
+let lastSent = -Infinity // so the first one is never too soon
+
+// The buttons over the video show while someone is moving, pressing or typing, then go.
+const awake = ref(true)
+let sleepTimer: ReturnType<typeof setTimeout> | undefined
+function wake() {
+  awake.value = true
+  clearTimeout(sleepTimer)
+  sleepTimer = setTimeout(() => { awake.value = false }, 3000)
+}
+
+// The message box is only there while it is being used. Closing it keeps the draft.
+const chatOpen = ref(false)
+let chatTimer: ReturnType<typeof setTimeout> | undefined
+function openChat() {
+  chatOpen.value = true
+  keepChat()
+  nextTick(() => danmakuInput.value?.focus())
+}
+function keepChat() {
+  clearTimeout(chatTimer)
+  chatTimer = setTimeout(closeChat, draft.value ? 10_000 : 5000)
+}
+function closeChat() {
+  clearTimeout(chatTimer)
+  chatOpen.value = false
+  suggestions.value = []
+}
+function onChatBlur(e: FocusEvent) {
+  if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) closeChat()
+}
+
+// The whole player goes full screen, not the video alone (which its own button would
+// do): the Danmaku and the buttons are next to the video, not in it.
+const stage = ref<HTMLElement>()
+const isFull = ref(false)
+function toggleFull(e?: Event) {
+  // Pressed with the mouse, the button would keep the focus and take the next Space.
+  if (e instanceof MouseEvent && e.detail) (document.activeElement as HTMLElement | null)?.blur()
+  if (document.fullscreenElement) document.exitFullscreen()
+  else stage.value?.requestFullscreen()
+}
+
+// One slider for the video's own volume and the boost above it, in percent. It follows
+// the volume control in the video's own bar too.
+let volume: ReturnType<typeof volumeOf> | undefined
+const loudness = ref(100)
+const showLoudness = () => { loudness.value = Math.round((volume?.level() ?? 1) * 100) }
+function onLoudness(e: Event) {
+  volume?.set(Number((e.target as HTMLInputElement).value) / 100)
+  showLoudness()
+}
+onMounted(() => { volume = volumeOf(video.value!) })
+onBeforeUnmount(() => volume?.close())
+
+// The browser's own player reacts to some clicks and keys too, depending on what has
+// the focus, so this only acts if that didn't. In a party the host plays for everyone.
+function togglePlay() {
+  const v = video.value
+  if (!v || role.value === 'viewer') return
+  const before = v.paused
+  setTimeout(() => {
+    if (v.paused !== before) return
+    if (before) v.play().catch(() => {})
+    else v.pause()
+  })
+}
+
+const onFullChange = () => { isFull.value = !!document.fullscreenElement }
+
+function onKey(e: KeyboardEvent) {
+  wake()
+  const onControl = (e.target as HTMLElement).closest?.('a, button, input')
+  if (e.key === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !onControl) toggleFull()
+  if (e.key === ' ' && !e.repeat && !onControl) togglePlay()
+  if (e.key !== 'Enter' || e.repeat || onControl || role.value === 'solo') return
+  e.preventDefault()
+  openChat()
+}
+onMounted(() => { window.addEventListener('keydown', onKey); wake() })
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  clearTimeout(sleepTimer)
+  clearTimeout(chatTimer)
+})
 
 // Emoji typeahead: matches for the :shortcode being typed, and the highlighted row.
 const suggestions = ref<Array<{ name: string; emoji: string }>>([])
@@ -53,13 +139,14 @@ function updateSuggestions(text: string, caret: number) {
 function onDraftInput(e: Event) {
   const el = e.target as HTMLInputElement
   const raw = el.value
-  if ((e as InputEvent).isComposing) { draft.value = raw; suggestions.value = []; return }
+  if ((e as InputEvent).isComposing) { draft.value = raw; suggestions.value = []; keepChat(); return }
   const caret = el.selectionStart ?? raw.length
   const head = expandShortcodes(raw.slice(0, caret))
   draft.value = head + expandShortcodes(raw.slice(caret))
   const newCaret = draft.value !== raw ? head.length : caret
   if (draft.value !== raw) nextTick(() => el.setSelectionRange(head.length, head.length))
   updateSuggestions(draft.value, newCaret)
+  keepChat()
 }
 
 // Replace the :shortcode being typed with the chosen emoji and dismiss the list.
@@ -80,7 +167,12 @@ function acceptSuggestion(idx = activeIdx.value) {
 // Keyboard nav for the typeahead; only swallows keys while the list is open, so a
 // plain Enter (list closed) still submits the danmaku.
 function onDanmakuKeydown(e: KeyboardEvent) {
-  if (e.isComposing || suggestions.value.length === 0) return
+  keepChat()
+  if (e.isComposing) return
+  if (suggestions.value.length === 0) {
+    if (e.key === 'Escape') closeChat()
+    return
+  }
   const n = suggestions.value.length
   switch (e.key) {
     case 'ArrowDown': activeIdx.value = (activeIdx.value + 1) % n; e.preventDefault(); break
@@ -96,10 +188,13 @@ function sendDanmaku() {
   if (!text) return
   const now = performance.now()
   if (now - lastSent < 1000) return // client cooldown ~1/s (>= host bucket refill)
+  if (!handle?.sendDanmaku(text)) {
+    toast.add({ title: "Message not sent: the party's connection was lost", icon: 'i-lucide-triangle-alert', color: 'error' })
+    return
+  }
   lastSent = now
-  handle?.sendDanmaku(text)
   draft.value = ''
-  suggestions.value = []
+  closeChat()
 }
 
 onMounted(async () => {
@@ -114,6 +209,8 @@ onMounted(async () => {
     onProgress: (pos, dur) => { position.value = pos; duration.value = dur },
     onDanmaku: (d) => overlay.value?.add(d),
   })
+  const titles: Promise<any[]> = isSelf ? bridge.library() : bridge.catalog(host)
+  titles.then((all) => { title.value = all.find((t) => t.contentId === cid)?.displayTitle ?? '' }, () => {})
   if (role.value !== 'solo') {
     refetchAudience()
     live = useLiveData(
@@ -144,75 +241,108 @@ async function end() {
     navigateTo('/')
   }
 }
-
-const roleBadge = computed(() => ({
-  host: { label: 'Hosting', color: 'error', icon: 'i-lucide-radio' },
-  viewer: { label: 'Watching', color: 'primary', icon: 'i-lucide-eye' },
-  solo: { label: 'Solo', color: 'neutral', icon: 'i-lucide-play' },
-}[role.value] as { label: string; color: 'primary' | 'neutral' | 'error'; icon: string }))
 </script>
 
 <template>
   <div class="min-h-dvh">
     <main>
       <!-- player fills the full window; the 16:9 video letterboxes within it -->
-      <div class="group relative h-dvh w-full bg-black">
+      <div ref="stage" class="relative h-dvh w-full bg-black" @fullscreenchange="onFullChange" :class="{ 'cursor-none': !awake }" @pointermove="wake" @pointerdown="wake">
         <video
           ref="video"
           :controls="role !== 'viewer'"
+          controlslist="nofullscreen"
+          @volumechange="showLoudness"
+          @click="togglePlay"
+          @dblclick.prevent="toggleFull"
           class="h-full w-full bg-black object-contain"
         />
 
         <DanmakuOverlay ref="overlay" />
 
         <!-- viewer-only ambient progress bar pinned to the player's bottom edge;
-             always visible for at-a-glance progress, thickening slightly on hover -->
+             always visible for at-a-glance progress -->
         <div
           v-if="role === 'viewer' && hasDuration"
-          class="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-0.5 bg-white/15 transition-[height] duration-200 group-hover:h-1"
+          class="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 bg-white/15"
         >
-          <div class="h-full bg-primary" :style="{ width: progressPct + '%' }" />
+          <div class="h-full bg-bulb-400" :style="{ width: progressPct + '%' }" />
         </div>
 
-        <!-- chrome overlaid on the player; revealed on hover (top bar removed) -->
+        <!-- chrome overlaid on the player, while awake -->
         <div
-          class="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start justify-between gap-2 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          class="pointer-events-none absolute inset-x-3 top-3 z-10 flex items-start justify-between gap-2 transition-opacity duration-200"
+          :class="awake ? 'opacity-100' : 'opacity-0'"
         >
-          <!-- left: back + title + audience count -->
-          <div class="flex items-center gap-2">
+          <!-- left: back + title + audience count; gives way to the buttons on the right -->
+          <div class="flex min-w-0 items-center gap-2">
             <UButton
               to="/"
               icon="i-lucide-arrow-left"
               color="neutral"
               variant="ghost"
               size="sm"
-              aria-label="Back to dashboard"
-              class="pointer-events-auto bg-black/55 text-white ring-1 ring-white/10 backdrop-blur hover:bg-black/70 hover:text-white"
+              aria-label="Back"
+              class="pointer-events-auto bg-black/75 text-white hover:bg-black/70 hover:text-white"
             />
-            <div class="flex items-center gap-2 rounded-full bg-black/55 px-3 py-1.5 ring-1 ring-white/10 backdrop-blur">
-              <UIcon name="i-lucide-monitor-play" class="size-4 text-primary" />
-              <span class="text-sm font-semibold text-white">Watch</span>
-              <UBadge :color="roleBadge.color" :icon="roleBadge.icon" variant="soft" size="sm">
-                {{ roleBadge.label }}
-              </UBadge>
-              <template v-if="role !== 'solo'">
-                <span class="text-white/30">·</span>
-                <span class="text-sm text-white/80">{{ members.length }} watching</span>
-              </template>
+            <div class="flex min-w-0 items-center gap-2 rounded-lg bg-black/75 px-3 py-1.5 max-sm:hidden">
+              <span class="truncate text-sm font-semibold text-white">{{ title || 'Watching' }}</span>
+              <span v-if="role !== 'solo'" class="flex shrink-0 items-center gap-1.5 text-sm text-white/80">
+                <span class="size-1.5 rounded-full bg-red-500" />
+                {{ members.length }} watching
+              </span>
             </div>
           </div>
 
-          <!-- right: sync status + leave/end action -->
-          <div v-if="role !== 'solo'" class="flex items-center gap-2">
+          <!-- right: sync status + actions -->
+          <div class="flex shrink-0 items-center gap-2">
+            <UButton
+              :icon="isFull ? 'i-lucide-minimize' : 'i-lucide-maximize'"
+              :aria-label="isFull ? 'Leave full screen' : 'Full screen'"
+              title="Or press F"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="pointer-events-auto order-last bg-black/75 text-white hover:bg-black hover:text-white"
+              @click="toggleFull"
+            />
             <span
               v-if="role === 'viewer'"
-              class="flex items-center gap-2 rounded-full bg-black/55 px-3 py-1.5 text-sm ring-1 ring-white/10 backdrop-blur"
+              class="flex items-center gap-2 rounded-lg bg-black/75 px-3 py-1.5 text-sm max-sm:hidden"
             >
-              <span class="live-dot size-2 rounded-full bg-success" />
+              <span class="size-2 rounded-full bg-success" />
               <span class="font-medium text-white">Synced</span>
-              <span v-if="hasDuration" class="tabular-nums text-white/60">· {{ formatTime(position) }} / {{ formatTime(duration) }}</span>
-              <span class="tabular-nums text-white/60">· {{ formatDrift(drift) }}</span>
+              <span v-if="hasDuration" class="tabular-nums text-white/70 max-lg:hidden">{{ formatTime(position) }} / {{ formatTime(duration) }}</span>
+              <span class="tabular-nums text-white/70 max-lg:hidden">{{ formatDrift(drift) }}</span>
             </span>
+            <label class="pointer-events-auto flex h-7 items-center gap-2 rounded-lg bg-black/75 px-3 text-sm text-white">
+              <UIcon :name="loudness ? 'i-lucide-volume-2' : 'i-lucide-volume-x'" class="size-4 shrink-0" />
+              <!-- let go of with the mouse, it gives Space and the other keys back -->
+              <input
+                type="range"
+                min="0"
+                :max="MAX_LEVEL * 100"
+                step="10"
+                :value="loudness"
+                aria-label="Volume"
+                :aria-valuetext="`${loudness}%`"
+                class="w-24 cursor-pointer accent-bulb-400 max-sm:w-14"
+                @input="onLoudness"
+                @pointerup="($event.target as HTMLElement).blur()"
+              >
+              <span class="w-10 text-right tabular-nums max-sm:hidden" :class="{ 'text-bulb-400': loudness > 100 }">{{ loudness }}%</span>
+            </label>
+            <UButton
+              v-if="role !== 'solo'"
+              label="Chat"
+              icon="i-lucide-message-circle"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              title="Or press Enter"
+              class="pointer-events-auto bg-black/75 text-white hover:bg-black hover:text-white"
+              @click="openChat"
+            />
             <UButton
               v-if="role === 'viewer'"
               label="Leave"
@@ -236,19 +366,22 @@ const roleBadge = computed(() => ({
           </div>
         </div>
 
-        <!-- danmaku input: slim bottom-center pill, revealed with the hover chrome -->
+        <!-- danmaku input: opened with the Chat button or Enter; goes once a message is
+             sent or it isn't used. The host's sits above the video's own controls -->
         <div
-          v-if="role !== 'solo'"
-          class="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100"
+          v-if="chatOpen"
+          class="pointer-events-none absolute inset-x-0 z-20 flex justify-center"
+          :class="role === 'host' ? 'bottom-20' : 'bottom-3'"
+          @focusout="onChatBlur"
         >
           <form
-            class="pointer-events-auto relative flex w-[min(70%,32rem)] items-center gap-2 rounded-full bg-black/55 px-3 py-1.5 ring-1 ring-white/10 backdrop-blur"
+            class="pointer-events-auto relative flex w-[min(80%,24rem)] items-center gap-2 rounded-lg bg-black/75 px-3 py-1.5 has-[input:focus]:outline-2 has-[input:focus]:outline-bulb-400"
             @submit.prevent="sendDanmaku"
           >
-            <!-- emoji typeahead: opens upward from the input pill -->
+            <!-- emoji typeahead: opens upward from the input -->
             <ul
               v-if="suggestions.length"
-              class="absolute bottom-full left-0 mb-2 max-h-56 w-64 overflow-auto rounded-xl bg-black/80 p-1 text-sm shadow-lg ring-1 ring-white/10 backdrop-blur"
+              class="absolute bottom-full left-0 mb-2 max-h-56 w-64 overflow-auto rounded-lg border border-white/15 bg-black p-1 text-sm"
             >
               <li
                 v-for="(s, i) in suggestions"
@@ -265,14 +398,14 @@ const roleBadge = computed(() => ({
               ref="danmakuInput"
               :value="draft"
               :maxlength="MAX_DANMAKU_LEN"
-              placeholder="Send a danmaku…  try :fire:"
-              aria-label="Send a danmaku"
-              class="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-white/40 focus:outline-none"
+              placeholder="Say something… try :fire:"
+              aria-label="Message everyone watching"
+              class="min-w-0 flex-1 bg-transparent text-sm text-white placeholder:text-white/60 focus:outline-none"
               @input="onDraftInput"
               @keydown="onDanmakuKeydown"
               @blur="suggestions = []"
             />
-            <button type="submit" class="shrink-0 text-sm font-medium text-primary">Send</button>
+            <button type="submit" class="shrink-0 cursor-pointer text-sm font-semibold text-bulb-400">Send</button>
           </form>
         </div>
       </div>

@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,27 +14,48 @@ import (
 
 // fakeControl implements bridge.Control for handler tests.
 type fakeControl struct {
-	self     bridge.SelfView
-	presence []bridge.PeerView
-	library  []bridge.TitleView
-	catalog  []bridge.TitleView
-	catErr   error
-	parties  []bridge.LivePartyView
-	partyErr error
-	pending  []bridge.RequestView
-	approved []string
-	rejected []string
-	reqMsg   string
-	started  string
-	joined   [2]string
-	left     bool
-	ended    string
-	current  bridge.CurrentPartyView
+	self      bridge.SelfView
+	presence  []bridge.PeerView
+	library   []bridge.TitleView
+	catalog   []bridge.TitleView
+	catErr    error
+	parties   []bridge.LivePartyView
+	partyErr  error
+	pending   []bridge.RequestView
+	approved  []string
+	rejected  []string
+	revoked   []string
+	removed   []string
+	cancelled bool
+	reqMsg    string
+	started   string
+	joined    [2]string
+	left      bool
+	ended     string
+	current   bridge.CurrentPartyView
 }
 
-func (f *fakeControl) Self() bridge.SelfView                { return f.self }
+func (f *fakeControl) Self() bridge.SelfView     { return f.self }
+func (f *fakeControl) Status() bridge.StatusView { return bridge.StatusView{Error: "down"} }
+func (f *fakeControl) Invite(context.Context) (bridge.InviteView, error) {
+	return bridge.InviteView{Link: "https://x/join#t", Code: "t"}, nil
+}
+func (f *fakeControl) CancelInvites(context.Context) error { f.cancelled = true; return nil }
+func (f *fakeControl) Members(context.Context) (bridge.MembersView, error) {
+	return bridge.MembersView{PendingInvites: 2}, nil
+}
+func (f *fakeControl) RemoveMember(_ context.Context, id string) error {
+	f.removed = append(f.removed, id)
+	return nil
+}
 func (f *fakeControl) Presence() []bridge.PeerView          { return f.presence }
 func (f *fakeControl) Library() ([]bridge.TitleView, error) { return f.library, nil }
+func (f *fakeControl) PrepareTitle(_ context.Context, id string) (string, error) {
+	if id == "broken" {
+		return "", errors.New("couldn't be read")
+	}
+	return "cid of " + id, nil
+}
 func (f *fakeControl) Catalog(_ context.Context, _ string) ([]bridge.TitleView, error) {
 	return f.catalog, f.catErr
 }
@@ -47,7 +69,11 @@ func (f *fakeControl) RequestAccess(_ context.Context, _, msg string) error {
 func (f *fakeControl) PendingRequests() []bridge.RequestView { return f.pending }
 func (f *fakeControl) Approve(p string) error                { f.approved = append(f.approved, p); return nil }
 func (f *fakeControl) Reject(p string) error                 { f.rejected = append(f.rejected, p); return nil }
-func (f *fakeControl) StartParty(cid string) string          { f.started = cid; return "pid:" + cid }
+func (f *fakeControl) Approvals() ([]bridge.PeerView, error) {
+	return []bridge.PeerView{{NodeID: "n7"}}, nil
+}
+func (f *fakeControl) Revoke(p string) error        { f.revoked = append(f.revoked, p); return nil }
+func (f *fakeControl) StartParty(cid string) string { f.started = cid; return "pid:" + cid }
 func (f *fakeControl) JoinParty(_ context.Context, host, cid string) error {
 	f.joined = [2]string{host, cid}
 	return nil
@@ -251,5 +277,48 @@ func TestAPIRejectsMissingToken(t *testing.T) {
 	resp, _ := http.Get(base + "/api/self") // no Authorization header
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("want 403, got %d", resp.StatusCode)
+	}
+}
+
+func TestAPIApprovalsListAndRevoke(t *testing.T) {
+	c := &fakeControl{}
+	_, base := newTestBridge(t, c)
+	resp := apiGET(t, base, "/api/approvals")
+	defer resp.Body.Close()
+	var got []bridge.PeerView
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || len(got) != 1 || got[0].NodeID != "n7" {
+		t.Fatalf("approvals = %v, %v", got, err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, base+"/api/approvals/n7/revoke", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	r2, err := http.DefaultClient.Do(req)
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("revoke: %v %v", r2, err)
+	}
+	r2.Body.Close()
+	if len(c.revoked) != 1 || c.revoked[0] != "n7" {
+		t.Fatalf("revoked = %v", c.revoked)
+	}
+}
+
+// DNS rebinding: a foreign name resolving to 127.0.0.1 must not get the page
+// that carries the session token.
+func TestRejectsNonLoopbackHostHeader(t *testing.T) {
+	_, base := newTestBridge(t, &fakeControl{})
+	port := base[strings.LastIndex(base, ":"):]
+	for host, want := range map[string]int{
+		"evil.example" + port: 403, "127.0.0.1.evil.example": 403,
+		"127.0.0.1" + port: 200, "localhost" + port: 200, "[::1]" + port: 200,
+	} {
+		req, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Host %q: status %d, want %d", host, resp.StatusCode, want)
+		}
 	}
 }

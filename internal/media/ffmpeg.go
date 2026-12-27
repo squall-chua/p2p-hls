@@ -2,12 +2,15 @@
 package media
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/squall-chua/p2p-hls/internal/library"
+	"github.com/squall-chua/p2p-hls/internal/proc"
 )
 
 // Runner executes an ffmpeg invocation. Implemented by ExecRunner; faked in tests.
@@ -38,6 +41,7 @@ func FFmpegArgs(title library.Title, outDir, playlistPath string) ([]string, err
 		args = append(args,
 			"-c:v", "libx264",
 			"-profile:v", "high",
+			"-pix_fmt", "yuv420p", // High profile and browsers are 8-bit only; sources may be 10-bit
 			"-preset", "veryfast",
 			"-crf", "23",
 			"-maxrate", "8M", "-bufsize", "16M",
@@ -79,5 +83,16 @@ func (e ExecRunner) Run(ctx context.Context, args []string) error {
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	return exec.CommandContext(ctx, bin, args...).Run()
+	args = append([]string{"-nostdin", "-hide_banner", "-loglevel", "error"}, args...)
+	cmd := proc.Quiet(exec.CommandContext(ctx, bin, args...))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := bytes.TrimSpace(stderr.Bytes())
+		if len(msg) > 2048 { // the last lines name the actual failure
+			msg = msg[len(msg)-2048:]
+		}
+		return fmt.Errorf("%s: %w: %s", bin, err, msg)
+	}
+	return nil
 }

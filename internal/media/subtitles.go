@@ -3,6 +3,7 @@ package media
 import (
 	"context"
 	"fmt"
+	"os"
 
 	"github.com/squall-chua/p2p-hls/internal/library"
 )
@@ -22,12 +23,17 @@ func TextSubtitleTracks(subs []library.SubtitleTrack) []library.SubtitleTrack {
 // Embedded tracks map by stream index; sidecar tracks read the sidecar file.
 func extractVTTArgs(title library.Title, track library.SubtitleTrack, outVTT string) []string {
 	if track.Index >= 0 {
-		return []string{"-y", "-i", title.Path, "-map", fmt.Sprintf("0:%d", track.Index), "-c:s", "webvtt", outVTT}
+		return []string{"-y", "-i", title.Path, "-map", fmt.Sprintf("0:%d", track.Index), "-c:s", "webvtt", "-f", "webvtt", outVTT}
 	}
-	return []string{"-y", "-i", track.Source, "-c:s", "webvtt", outVTT}
+	return []string{"-y", "-i", track.Source, "-c:s", "webvtt", "-f", "webvtt", outVTT}
 }
 
 // extractVTT runs ffmpeg to produce a WebVTT file for one text track.
 func extractVTT(ctx context.Context, runner Runner, title library.Title, track library.SubtitleTrack, outVTT string) error {
-	return runner.Run(ctx, extractVTTArgs(title, track, outVTT))
+	// Write aside and rename, so a player never caches a half-extracted track.
+	tmp := outVTT + ".tmp"
+	if err := runner.Run(ctx, extractVTTArgs(title, track, tmp)); err != nil {
+		return err
+	}
+	return os.Rename(tmp, outVTT)
 }

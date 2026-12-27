@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	"github.com/squall-chua/p2p-hls/internal/identity"
@@ -36,6 +37,8 @@ type Bridge struct {
 	events       Subscriber
 	selfNodeID   string
 	selfName     string
+	shell        Shell
+	setup        func(context.Context, SetupRequest) error // set only during first run
 }
 
 // New constructs a Bridge that requires the given session token.
@@ -67,9 +70,26 @@ func (b *Bridge) Start(addr string) error {
 	mux.HandleFunc("/api/events", b.handleSSE)
 	mux.HandleFunc("/api/", b.handleAPI)
 	mux.HandleFunc("/", b.handleStatic)
-	b.srv = &http.Server{Handler: mux}
+	b.srv = &http.Server{Handler: b.checkHost(mux), ReadHeaderTimeout: 10 * time.Second}
 	go b.srv.Serve(ln)
 	return nil
+}
+
+// checkHost rejects requests addressed to a non-loopback name. Without it, a web
+// page could point its own domain at 127.0.0.1 (DNS rebinding) and read the
+// session token out of the served page as a same-origin request.
+func (b *Bridge) checkHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !isLoopbackHost(strings.Trim(host, "[]")) {
+			http.Error(w, "bad host", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // isLoopbackHost reports whether host resolves to the loopback interface.
@@ -83,6 +103,9 @@ func isLoopbackHost(host string) bool {
 
 // BaseURL returns the http://127.0.0.1:PORT base.
 func (b *Bridge) BaseURL() string { return "http://" + b.ln.Addr().String() }
+
+// Shutdown stops the server after letting requests in progress finish.
+func (b *Bridge) Shutdown(ctx context.Context) error { return b.srv.Shutdown(ctx) }
 
 // Close stops the server.
 func (b *Bridge) Close() error { return b.srv.Close() }
@@ -99,7 +122,7 @@ func (b *Bridge) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, node, cid, name := parts[0], parts[1], parts[2], parts[3]
-	if token != b.token {
+	if token != b.token || b.streamer == nil { // no streamer during first run
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
@@ -118,9 +141,14 @@ func (b *Bridge) handleStream(w http.ResponseWriter, r *http.Request) {
 		data, ct, err = b.streamer.Segment(r.Context(), identity.NodeID(node), cid, name)
 	}
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, err.Error(), statusForErr(err))
 		return
 	}
+	// The remote Host picks ct for playlists; never let it make this origin serve HTML.
+	if strings.HasSuffix(name, ".m3u8") {
+		ct = "application/vnd.apple.mpegurl"
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Type", ct)
 	_, _ = w.Write(data)
 }

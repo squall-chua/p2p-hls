@@ -1,6 +1,7 @@
 package library_test
 
 import (
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -69,4 +70,32 @@ func TestStoreGetByPathForMtimeCache(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, int64(1000), got.ModUnix)
+}
+
+func TestIndexWithOldContentIDsIsFilledAgain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "index.db")
+	count := func() int {
+		store, err := library.OpenStore(path)
+		require.NoError(t, err)
+		defer store.Close()
+		all, err := store.All()
+		require.NoError(t, err)
+		approved, err := store.Approvals()
+		require.NoError(t, err)
+		require.Equal(t, []string{"friend"}, approved, "who may watch is kept")
+		return len(all)
+	}
+	store, err := library.OpenStore(path)
+	require.NoError(t, err)
+	require.NoError(t, store.Upsert(sampleTitle()))
+	require.NoError(t, store.AddApproval("friend"))
+	require.NoError(t, store.Close())
+	require.Equal(t, 1, count(), "an index of this version stays")
+
+	db, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	_, err = db.Exec(`PRAGMA user_version = 0`) // as every version before had it
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	require.Equal(t, 0, count())
 }

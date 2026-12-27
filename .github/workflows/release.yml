@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: make webui
+      # worker/src/join.ts links to the P2P-HLS-* names; keep them the same.
+      - name: build archives
+        run: |
+          mkdir -p out
+          build() { # os arch cmd binary archive
+            dir=$(mktemp -d)/$4
+            mkdir "$dir"
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath \
+              -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "$dir/$4" "./cmd/$3"
+            cp README.md LICENSE "$dir/"
+            tar -czf "out/$5.tar.gz" -C "$dir/.." "$4"
+          }
+          build darwin arm64 node p2p-hls P2P-HLS-macOS-AppleSilicon
+          build darwin amd64 node p2p-hls P2P-HLS-macOS-Intel
+          build linux amd64 node p2p-hls P2P-HLS-Linux-x64
+          build linux arm64 node p2p-hls P2P-HLS-Linux-arm64
+          build linux amd64 signal-server signal-server signal-server-Linux-x64
+          build linux arm64 signal-server signal-server signal-server-Linux-arm64
+          deploy/windows/package.sh "$GITHUB_REF_NAME" out
+          (cd out && sha256sum -- * > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .)
+      - name: publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --generate-notes --verify-tag
+      - name: publish signaling server image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          image=ghcr.io/${GITHUB_REPOSITORY,,}/signal-server
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker build --build-arg VERSION="$GITHUB_REF_NAME" -t "$image:$GITHUB_REF_NAME" -t "$image:latest" .
+          docker push --all-tags "$image"

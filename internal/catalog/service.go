@@ -1,15 +1,11 @@
 package catalog
 
 import (
-	"os"
-
 	"github.com/squall-chua/p2p-hls/internal/identity"
 	"github.com/squall-chua/p2p-hls/internal/library"
 	"github.com/squall-chua/p2p-hls/internal/peer"
 	peerv1 "github.com/squall-chua/p2p-hls/proto/peer/v1"
 )
-
-const maxThumbBytes = 64 * 1024
 
 // PartyProvider reports live Watch Party state for a Title so Browse can annotate
 // it. Optional: a nil provider means "no parties".
@@ -24,7 +20,6 @@ type Service struct {
 	policy     *Policy
 	reqs       *Requests
 	party      PartyProvider
-	cacheDir   string
 	roots      []string
 	rootLabels map[string]string
 }
@@ -32,14 +27,13 @@ type Service struct {
 // SetPartyProvider installs the source of live-party annotations for Browse.
 func (s *Service) SetPartyProvider(p PartyProvider) { s.party = p }
 
-// NewService wires the Store, Policy, Requests, the cache dir thumbnails live
-// under, and the Shared folder roots (used to derive each Title's Folder).
-func NewService(store *library.Store, policy *Policy, reqs *Requests, cacheDir string, roots []string) *Service {
+// NewService wires the Store, Policy, Requests and the Shared folder roots (used
+// to derive each Title's Folder).
+func NewService(store *library.Store, policy *Policy, reqs *Requests, roots []string) *Service {
 	return &Service{
 		store:      store,
 		policy:     policy,
 		reqs:       reqs,
-		cacheDir:   cacheDir,
 		roots:      roots,
 		rootLabels: buildRootLabels(roots),
 	}
@@ -56,7 +50,7 @@ func (s *Service) Browse(remote identity.NodeID) ([]*peerv1.TitleMeta, error) {
 	}
 	out := make([]*peerv1.TitleMeta, 0, len(titles))
 	for _, t := range titles {
-		out = append(out, s.toMeta(t, true))
+		out = append(out, s.toMeta(t))
 	}
 	return out, nil
 }
@@ -69,9 +63,15 @@ func (s *Service) Library() ([]*peerv1.TitleMeta, error) {
 	}
 	out := make([]*peerv1.TitleMeta, 0, len(titles))
 	for _, t := range titles {
-		out = append(out, s.toMeta(t, false))
+		out = append(out, s.toMeta(t))
 	}
 	return out, nil
+}
+
+// Folder returns where the Library shows a file: under which Shared folder's label, and
+// in which directory below it.
+func (s *Service) Folder(path string) (rootLabel, relDir string) {
+	return folderFor(path, s.roots, s.rootLabels)
 }
 
 // GetMetadata returns one Title's metadata, or peer.ErrDenied/peer.ErrNotFound.
@@ -86,7 +86,7 @@ func (s *Service) GetMetadata(remote identity.NodeID, contentID string) (*peerv1
 	if !ok {
 		return nil, peer.ErrNotFound
 	}
-	return s.toMeta(t, false), nil
+	return s.toMeta(t), nil
 }
 
 // LiveParties lists the Titles that currently have a live Watch Party, for an
@@ -125,11 +125,33 @@ func (s *Service) Requests() *Requests { return s.reqs }
 // other subsystems (e.g. watch-party admission) reuse the same decision.
 func (s *Service) Allowed(node identity.NodeID) bool { return s.policy.Allowed(node) }
 
-// Approve allows the Node and clears its pending request.
-func (s *Service) Approve(node identity.NodeID) {
-	s.reqs.Take(node)
-	s.policy.AddAllow(node)
+// LoadApprovals restores access granted in earlier runs.
+func (s *Service) LoadApprovals() error {
+	ids, err := s.store.Approvals()
+	for _, id := range ids {
+		s.policy.SetApproved(identity.NodeID(id), true)
+	}
+	return err
 }
+
+// Approve allows the Node, now and after a restart, and clears its pending request.
+func (s *Service) Approve(node identity.NodeID) error {
+	if err := s.store.AddApproval(string(node)); err != nil {
+		return err
+	}
+	s.reqs.Take(node)
+	s.policy.SetApproved(node, true)
+	return nil
+}
+
+// Revoke withdraws an approval. Nodes on the config's allow_list stay allowed.
+func (s *Service) Revoke(node identity.NodeID) error {
+	s.policy.SetApproved(node, false) // first: a storage error must not leave access open
+	return s.store.RemoveApproval(string(node))
+}
+
+// Approvals lists the Nodes approved from the UI.
+func (s *Service) Approvals() ([]string, error) { return s.store.Approvals() }
 
 // Reject clears a pending request without granting access. It does not block the
 // Node, so it may request again later.
@@ -137,7 +159,7 @@ func (s *Service) Reject(node identity.NodeID) {
 	s.reqs.Take(node)
 }
 
-func (s *Service) toMeta(t library.Title, includeThumb bool) *peerv1.TitleMeta {
+func (s *Service) toMeta(t library.Title) *peerv1.TitleMeta {
 	m := &peerv1.TitleMeta{
 		ContentId:     t.ContentID,
 		DisplayTitle:  t.DisplayTitle,
@@ -155,11 +177,6 @@ func (s *Service) toMeta(t library.Title, includeThumb bool) *peerv1.TitleMeta {
 		m.Subtitles = append(m.Subtitles, &peerv1.SubtitleTrack{
 			Id: sub.ID, Language: sub.Language, Label: sub.Label, Kind: sub.Kind,
 		})
-	}
-	if includeThumb && s.cacheDir != "" {
-		if b, err := os.ReadFile(library.ThumbPath(s.cacheDir, t.ContentID)); err == nil && len(b) <= maxThumbBytes {
-			m.Thumbnail = b
-		}
 	}
 	if s.party != nil {
 		if live, viewers := s.party.LiveParty(t.ContentID); live {

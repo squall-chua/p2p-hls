@@ -7,13 +7,17 @@ interface BrowserTitle extends TreeTitle {
   partyLive: boolean
   partyViewers: number
   thumbnail?: string
+  pendingId?: string // instead of a contentId, until the app has read the file
 }
 
 const props = defineProps<{
   titles: BrowserTitle[]
   baseLabel: string
   thumbnailFor?: (t: BrowserTitle) => string
+  linkFor: (t: BrowserTitle) => string
+  opening?: string // pendingId of the one the User is waiting for
 }>()
+defineEmits<{ prepare: [title: BrowserTitle] }>()
 
 const path = ref<string[]>(initialPath(props.titles))
 
@@ -41,18 +45,20 @@ function enter(folder: string) {
   path.value = [...path.value, folder]
 }
 function thumbOf(t: BrowserTitle): string {
+  if (t.pendingId) return ''
   return props.thumbnailFor ? props.thumbnailFor(t) : (t.thumbnail ?? '')
 }
 
-// Each Folder card shows its item count and a mosaic of the first few thumbnails
-// of the Titles in its subtree (glyph fallback when none are available).
+// Each Folder card shows its item count and the first thumbnail in its subtree, or a
+// mosaic of the first four (glyph fallback when none are available).
 const folderCards = computed(() =>
   view.value.folders.map((name) => {
     const under = titlesUnder(props.titles, [...path.value, name])
+    const covers = under.map(thumbOf).filter(Boolean)
     return {
       name,
       count: under.length,
-      previews: under.map(thumbOf).filter(Boolean).slice(0, 4),
+      previews: covers.slice(0, covers.length < 4 ? 1 : 4),
     }
   }),
 )
@@ -65,75 +71,69 @@ function onPreviewError(e: Event) {
 
 <template>
   <div>
-    <!-- breadcrumb -->
-    <nav class="mb-4 flex flex-wrap items-center gap-0.5 text-sm">
+    <nav v-if="crumbs.length > 1 && (path.length > 1 || view.folders.length)" class="mb-4 flex flex-wrap items-center gap-1 text-sm" aria-label="Folders">
       <template v-for="(crumb, i) in crumbs" :key="i">
         <button
           v-if="i < crumbs.length - 1"
           type="button"
-          class="rounded px-1.5 py-0.5 text-muted transition hover:text-highlighted"
+          class="cursor-pointer rounded px-1 text-muted underline-offset-4 hover:text-highlighted hover:underline"
           @click="goTo(i)"
         >
           {{ crumb }}
         </button>
-        <span v-else class="rounded px-1.5 py-0.5 font-semibold text-highlighted">{{ crumb }}</span>
+        <span v-else class="px-1 font-semibold text-highlighted" aria-current="page">{{ crumb }}</span>
         <UIcon v-if="i < crumbs.length - 1" name="i-lucide-chevron-right" class="size-3.5 text-dimmed" />
       </template>
     </nav>
 
     <div
       v-if="view.folders.length || view.titles.length"
-      class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+      class="grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
     >
-      <!-- folders first -->
       <button
         v-for="f in folderCards"
         :key="'f:' + f.name"
         type="button"
-        class="group flex flex-col overflow-hidden rounded-2xl border border-default bg-elevated text-left shadow-sm transition duration-300 hover:-translate-y-0.5 hover:border-accented hover:shadow-lg hover:shadow-black/20"
+        class="group flex cursor-pointer flex-col text-left"
         @click="enter(f.name)"
       >
-        <div class="poster-sheen relative aspect-video overflow-hidden">
-          <!-- content mosaic of the folder's titles -->
-          <div v-if="f.previews.length" class="grid size-full grid-cols-2 grid-rows-2 gap-0.5">
-            <div v-for="i in 4" :key="i" class="relative overflow-hidden bg-primary/5">
+        <span class="relative block aspect-video w-full overflow-hidden rounded-lg bg-accented">
+          <span v-if="f.previews.length" class="grid size-full gap-0.5" :class="{ 'grid-cols-2 grid-rows-2': f.previews.length > 1 }">
+            <span v-for="src in f.previews" :key="src" class="relative overflow-hidden bg-muted">
               <img
-                v-if="f.previews[i - 1]"
-                :src="f.previews[i - 1]"
+                :src="src"
                 alt=""
                 loading="lazy"
-                class="absolute inset-0 size-full object-cover transition-transform duration-300 group-hover:scale-105"
+                class="absolute inset-0 size-full object-cover"
                 @error="onPreviewError"
               >
-            </div>
-          </div>
-          <!-- glyph fallback when no thumbnails are available -->
-          <div v-else class="flex size-full items-center justify-center text-primary">
-            <UIcon name="i-lucide-folder" class="size-9 transition-transform duration-300 group-hover:scale-110" />
-          </div>
-          <!-- folder affordance, so a mosaic never reads as a single title -->
-          <span class="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-black/55 px-2 py-0.5 text-xs font-medium text-white backdrop-blur-sm">
-            <UIcon name="i-lucide-folder" class="size-3" />
-            Folder
+            </span>
           </span>
-        </div>
-        <div class="flex flex-1 flex-col gap-1 p-3.5">
-          <p class="truncate font-semibold text-highlighted" :title="f.name">{{ f.name }}</p>
-          <p class="text-xs text-muted">{{ f.count }} {{ f.count === 1 ? 'item' : 'items' }}</p>
-        </div>
+          <span v-else class="grid size-full place-items-center text-dimmed">
+            <UIcon name="i-lucide-folder" class="size-9" />
+          </span>
+        </span>
+        <span class="mt-3 flex w-full items-center gap-2 font-medium text-highlighted group-hover:underline" :title="f.name">
+          <UIcon name="i-lucide-folder" class="size-4 shrink-0 text-primary" />
+          <span class="truncate">{{ f.name }}</span>
+        </span>
+        <span class="mt-1 text-sm text-muted">{{ f.count }} {{ f.count === 1 ? 'video' : 'videos' }}</span>
       </button>
 
-      <!-- then titles -->
       <TitleCard
         v-for="t in view.titles"
-        :key="t.contentId"
+        :key="t.pendingId || t.contentId"
+        :pending="!!t.pendingId"
+        :opening="!!t.pendingId && t.pendingId === opening"
         :title="t.displayTitle"
+        :to="linkFor(t)"
         :duration-ms="t.durationMs"
         :live="t.partyLive"
         :viewers="t.partyViewers"
         :thumbnail="thumbOf(t)"
+        @prepare="$emit('prepare', t)"
       >
-        <template #actions>
+        <template v-if="!t.pendingId" #actions>
           <slot name="actions" :title="t" />
         </template>
       </TitleCard>

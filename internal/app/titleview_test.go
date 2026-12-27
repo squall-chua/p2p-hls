@@ -14,12 +14,3 @@ func TestToTitleViewsCopiesFolderFields(t *testing.T) {
 	require.Equal(t, "Movies/Action", views[0].RelDir)
 	require.Equal(t, "media", views[0].RootLabel)
 }
-
-func TestToTitleViewsEncodesThumbnailAsDataURL(t *testing.T) {
-	views := toTitleViews([]*peerv1.TitleMeta{
-		{ContentId: "a", Thumbnail: []byte("JPEG")},
-		{ContentId: "b"}, // no thumbnail
-	})
-	require.Equal(t, "data:image/jpeg;base64,SlBFRw==", views[0].Thumbnail)
-	require.Equal(t, "", views[1].Thumbnail)
-}

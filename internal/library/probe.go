@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/squall-chua/p2p-hls/internal/proc"
 )
 
 // VideoStream / AudioStream / SubStream are the parts of a probe we care about.
@@ -69,10 +71,10 @@ func (f FFProbe) Probe(ctx context.Context, path string) (Probe, error) {
 	if bin == "" {
 		bin = "ffprobe"
 	}
-	cmd := exec.CommandContext(ctx, bin,
+	cmd := proc.Quiet(exec.CommandContext(ctx, bin,
 		"-v", "error",
 		"-show_format", "-show_streams",
-		"-of", "json", path)
+		"-of", "json", path))
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError

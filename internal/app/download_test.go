@@ -26,11 +26,11 @@ func TestNodeDownloadVerifiesHash(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	// Host shares a file; Content ID = its BLAKE3 hash.
+	// Host shares a file; its Content ID.
 	root := t.TempDir()
 	srcPath := filepath.Join(root, "clip.mp4")
 	require.NoError(t, os.WriteFile(srcPath, []byte("the-original-bytes"), 0o600))
-	cid, err := library.HashFile(srcPath)
+	cid, err := library.ContentID(srcPath)
 	require.NoError(t, err)
 
 	store, err := library.OpenStore(filepath.Join(t.TempDir(), "h.db"))
@@ -76,7 +76,7 @@ func TestNodeDownloadRejectsHashMismatch(t *testing.T) {
 	require.NoError(t, os.WriteFile(srcPath, []byte("the-original-bytes"), 0o600))
 
 	// Host advertises a WRONG Content ID for this file (a forged/corrupt index entry):
-	// the file's real BLAKE3 hash is NOT 64 zeros.
+	// the file's real Content ID is NOT 64 zeros.
 	wrongCID := strings.Repeat("0", 64)
 	store, err := library.OpenStore(filepath.Join(t.TempDir(), "h.db"))
 	require.NoError(t, err)

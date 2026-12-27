@@ -1,100 +1,124 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
-/* ----------------------------------------------------------------------------
-   P2P HLS — cinematic dark media theme
-   Style: "Modern Dark (Cinema)" — deep near-black surfaces, hairline borders,
-   indigo/violet brand glow, rose "LIVE" accent, Inter type. Light + dark.
----------------------------------------------------------------------------- */
+/* P2P HLS: a private cinema. Deep green-black house, warm bulb yellow for whatever
+   is lit (people who are here, the one thing to press), red only for live. */
 
-@theme {
-  /* @nuxt/fonts auto-loads this in Nuxt. */
-  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+@theme static {
+  /* @nuxt/fonts bundles these at build time; nothing is fetched at run time. */
+  --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Bricolage Grotesque', 'Instrument Sans', system-ui, sans-serif;
+
+  --shadow-lg: 0 2px 8px rgb(0 0 0 / 0.08); /* menus, dialogs, toasts */
+
+  --color-bulb-50: #fff9e8;
+  --color-bulb-100: #ffefc2;
+  --color-bulb-200: #ffe08a;
+  --color-bulb-300: #ffd056;
+  --color-bulb-400: #ffc22e;
+  --color-bulb-500: #f0a90c;
+  --color-bulb-600: #b97a04;
+  --color-bulb-700: #8a5606;
+  --color-bulb-800: #6f460c;
+  --color-bulb-900: #5c3a10;
+  --color-bulb-950: #361f05;
+
+  --color-booth-50: #f3f7f5;
+  --color-booth-100: #e5ede9;
+  --color-booth-200: #cddbd5;
+  --color-booth-300: #a9beb6;
+  --color-booth-400: #83a095;
+  --color-booth-500: #5f7a70;
+  --color-booth-600: #4a6158;
+  --color-booth-700: #3b4f48;
+  --color-booth-800: #24342f;
+  --color-booth-900: #172421;
+  --color-booth-950: #0d1715;
 }
 
 :root {
-  --ui-radius: 0.625rem;        /* 10px base; big surfaces use rounded-2xl */
-  --ui-container: 88rem;
+  --ui-radius: 0.25rem; /* controls get 6px, cards 8px */
+  --ui-container: 80rem;
 
-  /* Light — clean, premium: muted page, cards lift to white. */
-  --ui-bg: #f7f7f9;
-  --ui-bg-muted: #efeff2;
+  /* House lights up. */
+  --ui-primary: #17594a; /* yellow can't carry text on white */
+  --ui-bg: #f1f5f2;
+  --ui-bg-muted: #e6eeea;
   --ui-bg-elevated: #ffffff;
-  --ui-bg-accented: #e7e7ec;
-  --ui-border: var(--ui-color-neutral-200);
-  --ui-border-muted: var(--ui-color-neutral-100);
-  --ui-border-accented: var(--ui-color-neutral-300);
+  --ui-bg-accented: #d8e4de;
+  --ui-border: #cfdcd6;
+  --ui-border-muted: #dfe8e4;
+  --ui-border-accented: #a9beb6;
+  --ui-text-highlighted: #10201c;
+  --ui-text: #263a34;
+  --ui-text-muted: #4a6158;
+  --ui-text-dimmed: #5a7168;
 }
 
 .dark {
-  /* Dark — cinematic deep blacks (never pure #000), hairline borders. */
-  --ui-bg: #050506;
-  --ui-bg-muted: #0c0c0e;
-  --ui-bg-elevated: #111114;
-  --ui-bg-accented: #1b1b20;
-  --ui-border: rgba(255, 255, 255, 0.08);
-  --ui-border-muted: rgba(255, 255, 255, 0.05);
-  --ui-border-accented: rgba(255, 255, 255, 0.14);
-  --ui-text-highlighted: #f7f7f8;
-  --ui-text: #d6d6db;
-  --ui-text-muted: #8b8b94;
-  --ui-text-dimmed: #5b5b65;
+  /* House lights down. */
+  --ui-primary: var(--color-bulb-400);
+  --ui-bg: #0f1a17;
+  --ui-bg-muted: #15231f;
+  --ui-bg-elevated: #1a2b26;
+  --ui-bg-accented: #253a34;
+  --ui-border: #29403a;
+  --ui-border-muted: #1f322d;
+  --ui-border-accented: #42625a;
+  --ui-text-highlighted: #f4f8f1;
+  --ui-text: #d3dfd9;
+  --ui-text-muted: #9db4ab;
+  --ui-text-dimmed: #83a095;
 }
 
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  text-rendering: optimizeLegibility;
 }
 
-/* Atmospheric brand glow behind the app shell — dark mode only, static. */
-.app-ambient { position: relative; }
-.dark .app-ambient::before {
+h1, h2, .font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.015em;
+}
+
+/* A cinema seat, standing for one person. Lit when they are here. */
+.seat {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--seat, 4.5rem);
+  aspect-ratio: 8 / 9;
+  flex: none;
+  padding-bottom: calc(var(--seat, 4.5rem) * 0.24);
+  border-radius: 42% 42% 16% 16% / 38% 38% 14% 14%;
+  background: var(--ui-bg-accented);
+  color: var(--ui-text-muted);
+  font: 700 calc(var(--seat, 4.5rem) * 0.3) / 1 var(--font-display);
+}
+.seat::after { /* the cushion */
   content: "";
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(58rem 38rem at 12% -8%,
-      color-mix(in oklch, var(--ui-primary) 14%, transparent), transparent 60%),
-    radial-gradient(46rem 36rem at 108% 4%,
-      color-mix(in oklch, var(--ui-secondary) 12%, transparent), transparent 58%);
+  position: absolute;
+  inset: auto -7% 0;
+  height: 30%;
+  border-radius: 30% / 50%;
+  background: color-mix(in oklab, var(--ui-bg-accented), var(--ui-text-highlighted) 12%);
 }
+.seat-lit { background: var(--color-bulb-400); color: var(--color-bulb-950); }
+.seat-lit::after { background: var(--color-bulb-200); }
+.seat-free {
+  background: transparent;
+  border: 1px dashed var(--ui-border-accented);
+  color: var(--ui-text-muted);
+}
+.seat-free::after { background: var(--ui-bg-accented); }
 
-/* Translucent blurred chrome (sidebar, floating bars, modals). */
-.glass {
-  background: color-mix(in srgb, var(--ui-bg) 72%, transparent);
-  backdrop-filter: blur(14px) saturate(150%);
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
-}
-
-/* Poster "sheen" — cinematic brand-tinted backdrop for media tiles. */
-.poster-sheen {
-  background:
-    radial-gradient(120% 120% at 0% 0%,
-      color-mix(in oklch, var(--ui-primary) 24%, transparent), transparent 55%),
-    radial-gradient(120% 120% at 100% 100%,
-      color-mix(in oklch, var(--ui-secondary) 20%, transparent), transparent 55%),
-    var(--ui-bg-muted);
-}
-
-/* Brand glow ring — primary CTAs and the "now watching" hero. */
-.glow-primary {
-  box-shadow:
-    0 0 0 1px color-mix(in oklch, var(--ui-primary) 35%, transparent),
-    0 10px 44px -10px color-mix(in oklch, var(--ui-primary) 50%, transparent);
-}
-
-/* Live indicator pulse (rose). Reduced-motion safe. */
-@keyframes live-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.82); }
-}
-.live-dot { animation: live-pulse 1.6s ease-in-out infinite; }
+/* Nuxt UI's menus, dialogs and toasts zoom or slide in; here they only fade. */
+@keyframes scale-in { from { opacity: 0; } }
+@keyframes scale-out { to { opacity: 0; } }
+@keyframes toast-slide-in-from-top { from { opacity: 0; } }
+@keyframes toast-slide-in-from-bottom { from { opacity: 0; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot { animation: none; }
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
@@ -102,15 +126,5 @@ body {
   }
 }
 
-/* Thin, theme-aware scrollbars. */
 * { scrollbar-width: thin; scrollbar-color: var(--ui-border-accented) transparent; }
-::-webkit-scrollbar { width: 10px; height: 10px; }
-::-webkit-scrollbar-thumb {
-  background: var(--ui-border-accented);
-  border-radius: 9999px;
-  border: 3px solid transparent;
-  background-clip: padding-box;
-}
-::-webkit-scrollbar-thumb:hover { background: var(--ui-text-dimmed); }
-
-::selection { background: color-mix(in oklch, var(--ui-primary) 32%, transparent); }
+::selection { background: var(--color-bulb-300); color: var(--color-bulb-950); }

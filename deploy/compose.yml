@@ -1,0 +1,37 @@
+# Signaling server behind Caddy, which obtains the TLS certificate.
+# Copy .env.example to .env, fill it in, then: docker compose up -d
+# Add the optional TURN relay with: docker compose --profile turn up -d
+services:
+  signal:
+    build: ..
+    restart: unless-stopped
+    environment:
+      SIGNAL_TOKEN: ${SIGNAL_TOKEN:?set SIGNAL_TOKEN in .env}
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [signal]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+  turn:
+    image: coturn/coturn:4.19.2 # pinned: options change between minor versions
+    profiles: [turn]
+    restart: unless-stopped
+    network_mode: host # relays use a wide UDP port range
+    environment:
+      DOMAIN: ${DOMAIN}
+      TURN_USER: ${TURN_USER:-p2p}
+      TURN_PASSWORD: ${TURN_PASSWORD:-}
+      REAL_EXTERNAL_IP: ${TURN_EXTERNAL_IP:-} # empty = detect
+    volumes:
+      - ./turn.sh:/turn.sh:ro
+    entrypoint: ["sh", "/turn.sh"]
+
+volumes:
+  caddy_data:

@@ -340,3 +340,48 @@ func TestViewerPushesDanmakuFromHostOnly(t *testing.T) {
 	pc.OnPartyDanmaku("stranger", &peerv1.PartyDanmaku{Text: "no"}) // not our host
 	require.Len(t, pc.out, 1)                                       // unchanged
 }
+
+func audienceOf(ids ...string) *peerv1.PartyAudience {
+	a := &peerv1.PartyAudience{}
+	for _, id := range ids {
+		a.Members = append(a.Members, &peerv1.AudienceMember{NodeId: id})
+	}
+	return a
+}
+
+func TestViewerAcceptsAudienceOnlyFromItsHost(t *testing.T) {
+	pc := newPartyCoordinator(nil, "viewer", party.RealClock(), party.DefaultConfig())
+	pc.OnPartyAudience("stranger", audienceOf("x"))
+	require.Empty(t, pc.audienceView())
+	pc.beginViewer("host")
+	pc.OnPartyAudience("stranger", audienceOf("x"))
+	require.Empty(t, pc.audienceView())
+	pc.OnPartyAudience("host", audienceOf("viewer", "bob"))
+	require.Len(t, pc.audienceView(), 2)
+}
+
+func TestLosingTheHostEndsTheViewedParty(t *testing.T) {
+	pc := newPartyCoordinator(nil, "viewer", party.RealClock(), party.DefaultConfig())
+	ended := 0
+	pc.onPartyEnded = func() { ended++ }
+	pc.beginViewer("host")
+	pc.peerGone("bob")
+	require.True(t, pc.currentParty().active)
+	pc.peerGone("host")
+	require.False(t, pc.currentParty().active)
+	require.Equal(t, 1, ended)
+}
+
+func TestKickRemovesMemberAndTellsThem(t *testing.T) {
+	cs := &captureSender{}
+	pc := newPartyCoordinator(cs, "host", party.RealClock(), party.DefaultConfig())
+	defer pc.close()
+	pc.StartParty("cid")
+	_, err := pc.OnJoinParty("bob", "cid")
+	require.NoError(t, err)
+	pc.kick("bob")
+	require.Empty(t, pc.audienceView())
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	require.NotNil(t, cs.sent[len(cs.sent)-1].env.GetPartyEnded())
+}

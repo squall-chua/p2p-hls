@@ -1,0 +1,32 @@
+import { useBridge, type Group, type Peer, type Status } from './useBridge'
+import { useLiveData } from './useLiveData'
+
+// useGroup shares one live view of who is here, so the pages and the layout don't
+// each poll for it. The layout calls start/stop.
+export function useGroup() {
+  const bridge = useBridge()
+  const peers = useState<Peer[]>('peers', () => [])
+  const status = useState<Status | null>('status', () => null) // null until first loaded
+  const requestCount = useState('requestCount', () => 0)
+  const groups = useState<Group[]>('groups', () => [])
+
+  async function refresh() {
+    [peers.value, status.value] = await Promise.all([bridge.presence(), bridge.status()])
+  }
+  async function refreshRequests() {
+    requestCount.value = (await bridge.requests()).length
+  }
+  async function refreshGroups() {
+    groups.value = await bridge.groups()
+  }
+  const live = useLiveData((kind) => {
+    if (kind === 'presence') refresh()
+    if (kind === 'requests') refreshRequests()
+  })
+  async function start() {
+    live.start()
+    await Promise.all([refresh(), refreshRequests(), refreshGroups()])
+  }
+  const nameOf = (id: string) => peers.value.find((p) => p.nodeId === id)?.displayName ?? ''
+  return { peers, status, requestCount, groups, refreshGroups, nameOf, start, stop: live.stop }
+}

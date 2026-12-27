@@ -74,8 +74,23 @@ func (i *Identity) PublicKey() ed25519.PublicKey {
 	return cp
 }
 
-// Sign signs msg with the Node's private key.
-func (i *Identity) Sign(msg []byte) []byte { return ed25519.Sign(i.priv, msg) }
+// Domain names what a signature is for. It is part of the signed bytes, so a
+// signature obtained for one purpose never verifies for another. Without this a
+// signaling server could pass an SDP off as its login challenge and collect a
+// valid signature over it, defeating the identity binding (ADR 0003).
+type Domain string
+
+const (
+	DomainRegister Domain = "p2p-hls/register/v1" // signaling login challenge
+	DomainSignal   Domain = "p2p-hls/signal/v2"   // peer-to-peer SDP
+)
+
+func (d Domain) wrap(msg []byte) []byte {
+	return append(append([]byte(d), 0), msg...)
+}
+
+// Sign signs msg for the given domain with the Node's private key.
+func (i *Identity) Sign(d Domain, msg []byte) []byte { return ed25519.Sign(i.priv, d.wrap(msg)) }
 
 // NodeIDFromPublicKey derives the Node ID from a public key:
 // lowercase, unpadded base32 of SHA-256(pubkey).
@@ -85,7 +100,7 @@ func NodeIDFromPublicKey(pub ed25519.PublicKey) NodeID {
 	return NodeID(strings.ToLower(enc.EncodeToString(sum[:])))
 }
 
-// Verify reports whether sig is a valid signature of msg by pub.
-func Verify(pub ed25519.PublicKey, msg, sig []byte) bool {
-	return ed25519.Verify(pub, msg, sig)
+// Verify reports whether sig is pub's signature of msg for the given domain.
+func Verify(pub ed25519.PublicKey, d Domain, msg, sig []byte) bool {
+	return ed25519.Verify(pub, d.wrap(msg), sig)
 }

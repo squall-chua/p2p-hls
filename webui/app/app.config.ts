@@ -1,16 +1,15 @@
-// Cinematic dark media palette. Brand = indigo/violet glow; "LIVE" + destructive
-// share the rose family (red = live is a media convention); zinc neutral reads
-// cool/techy against the deep-black surfaces.
+// "Private cinema": bulb yellow on deep green-black. The two custom scales live in
+// assets/css/main.css.
 export default defineAppConfig({
   ui: {
     colors: {
-      primary: 'indigo',
-      secondary: 'violet',
+      primary: 'bulb',
+      secondary: 'bulb',
       success: 'emerald',
       info: 'sky',
       warning: 'amber',
-      error: 'rose',
-      neutral: 'zinc',
+      error: 'red',
+      neutral: 'booth',
     },
   },
 })

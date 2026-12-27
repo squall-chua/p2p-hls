@@ -76,7 +76,7 @@ describe('useBridge api() body handling', () => {
   })
   it('throws an error carrying .status on non-ok', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('denied', { status: 403 })))
-    await expect(useBridge().catalog('n')).rejects.toMatchObject({ status: 403 })
+    await expect(useBridge().catalog('n')).rejects.toMatchObject({ status: 403, body: 'denied' })
     vi.unstubAllGlobals()
   })
 })

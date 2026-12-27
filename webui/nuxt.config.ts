@@ -3,6 +3,7 @@ export default defineNuxtConfig({
   ssr: false,
   modules: ['@nuxt/ui'],
   css: ['~/assets/css/main.css'],
+  app: { head: { title: 'P2P HLS', htmlAttrs: { lang: 'en' } } },
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
   // Cinematic media UI defaults to dark; users can toggle to light.

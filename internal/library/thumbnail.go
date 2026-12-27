@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+
+	"github.com/squall-chua/p2p-hls/internal/proc"
 )
 
 // ThumbPath is the single source of truth for where a Title's poster JPEG lives.
@@ -52,5 +54,5 @@ func (f FFThumbnailer) Thumbnail(ctx context.Context, src, out string, durationM
 	if bin == "" {
 		bin = "ffmpeg"
 	}
-	return exec.CommandContext(ctx, bin, ThumbnailArgs(src, out, durationMS)...).Run()
+	return proc.Quiet(exec.CommandContext(ctx, bin, ThumbnailArgs(src, out, durationMS)...)).Run()
 }
