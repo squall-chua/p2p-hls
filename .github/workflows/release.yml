@@ -23,22 +23,26 @@ jobs:
         with:
           node-version: "22"
       - run: make webui
+      # worker/src/join.ts links to the P2P-HLS-* names; keep them the same.
       - name: build archives
         run: |
           mkdir -p out
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
-            os=${target%/*} arch=${target#*/} ext=
-            [ "$os" = windows ] && ext=.exe
-            dir=p2p-hls_${GITHUB_REF_NAME}_${os}_${arch}
+          build() { # os arch cmd binary archive
+            dir=$(mktemp -d)/$4
             mkdir "$dir"
-            for cmd in node signal-server; do
-              CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
-                -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "$dir/$cmd$ext" "./cmd/$cmd"
-            done
+            CGO_ENABLED=0 GOOS=$1 GOARCH=$2 go build -trimpath \
+              -ldflags "-s -w -X main.version=$GITHUB_REF_NAME" -o "$dir/$4" "./cmd/$3"
             cp README.md LICENSE "$dir/"
-            tar -czf "out/$dir.tar.gz" "$dir"
-          done
-          (cd out && sha256sum ./*.tar.gz > SHA256SUMS)
+            tar -czf "out/$5.tar.gz" -C "$dir/.." "$4"
+          }
+          build darwin arm64 node p2p-hls P2P-HLS-macOS-AppleSilicon
+          build darwin amd64 node p2p-hls P2P-HLS-macOS-Intel
+          build linux amd64 node p2p-hls P2P-HLS-Linux-x64
+          build linux arm64 node p2p-hls P2P-HLS-Linux-arm64
+          build linux amd64 signal-server signal-server signal-server-Linux-x64
+          build linux arm64 signal-server signal-server signal-server-Linux-arm64
+          deploy/windows/package.sh "$GITHUB_REF_NAME" out
+          (cd out && sha256sum -- * > /tmp/SHA256SUMS && mv /tmp/SHA256SUMS .)
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}

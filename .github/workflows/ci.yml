@@ -25,7 +25,7 @@ jobs:
             echo "These files are not gofmt-clean:"; echo "$unformatted"; exit 1
           fi
       - name: vet
-        run: go vet ./...
+        run: go vet ./... && GOOS=windows go vet ./...
       - name: ffmpeg (the media tests skip themselves without it)
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: test (race)
@@ -96,6 +96,8 @@ jobs:
         run: |
           go build -o bin/node ./cmd/node
           go build -o bin/signal-server ./cmd/signal-server
+      - name: Cloudflare signaling server
+        run: cd worker && npm ci
       - name: playwright
         run: |
           cd webui

@@ -14,3 +14,4 @@ internal/bridge/dist/*
 host/
 viewer/
 deploy/.env
+*.syso

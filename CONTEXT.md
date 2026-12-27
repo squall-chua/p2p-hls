@@ -26,6 +26,14 @@ _Avoid_: seeder, server, owner.
 A Node consuming a stream. A Viewer that re-serves cached Segments in the Swarm is still a Viewer, acting as a relay.
 _Avoid_: guest, client, leecher.
 
+**Group**:
+The people who can see each other: the Nodes admitted by one signaling server, or by one of the separate groups on it. A Node can join several and is online in one at a time.
+_Avoid_: Room, network
+
+**Admin**:
+A member of the group who may invite and remove others. Exists only where the signaling server keeps a member list.
+_Avoid_: owner, moderator.
+
 ### Content
 
 **Title**:
@@ -45,7 +53,7 @@ The access-filtered listing of a Host's Library that a specific Viewer is permit
 _Avoid_: index, listing.
 
 **Content ID**:
-The content-hash identifier of a Title's source file. Stable across Nodes — the same file shared by two Nodes has the same Content ID.
+The identifier of a Title, made by hashing its source file's size and samples of its contents (ADR 0009). Stable across Nodes — the same file shared by two Nodes has the same Content ID.
 _Avoid_: hash, file ID.
 
 **Shared folder**:
