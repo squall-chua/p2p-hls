@@ -29,6 +29,7 @@ type swarmSession struct {
 	cfg     swarm.Config
 
 	mu        sync.Mutex
+	members   map[identity.NodeID]bool // current Audience, per the Host
 	eng       *swarm.Swarm
 	cache     *segCache
 	hashes    map[string]string // segName -> hex (from Host playlist)
@@ -73,6 +74,10 @@ func (ss *swarmSession) setPartyID(id string) { ss.mu.Lock(); ss.partyID = id; s
 // setPeers updates the engine's peer set from the party Audience.
 func (ss *swarmSession) setPeers(members []identity.NodeID) {
 	ss.mu.Lock()
+	ss.members = make(map[identity.NodeID]bool, len(members))
+	for _, m := range members {
+		ss.members[m] = true
+	}
 	ss.eng.SetPeers(members)
 	ss.mu.Unlock()
 	for _, m := range members {
@@ -85,12 +90,22 @@ func (ss *swarmSession) setPeers(members []identity.NodeID) {
 // OnSwarmHave merges a peer's gossiped have-map.
 func (ss *swarmSession) OnSwarmHave(remote identity.NodeID, h *peerv1.SwarmHave) {
 	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if !ss.members[remote] {
+		return
+	}
 	ss.eng.OnPeerHave(remote, h.GetBaseIndex(), h.GetBitmap(), h.GetEpoch(), ss.clock.Now())
-	ss.mu.Unlock()
 }
 
-// SwarmSegment serves a cached Segment to a peer, bounded by the upload cap.
-func (ss *swarmSession) SwarmSegment(_ identity.NodeID, req *peerv1.GetSwarmSegment) ([]byte, func(), error) {
+// SwarmSegment serves a cached Segment to a fellow Audience member, bounded by
+// the upload cap. The Host vetted the Audience, so membership is the access check.
+func (ss *swarmSession) SwarmSegment(remote identity.NodeID, req *peerv1.GetSwarmSegment) ([]byte, func(), error) {
+	ss.mu.Lock()
+	member := ss.members[remote]
+	ss.mu.Unlock()
+	if !member || req.GetPartyId() != ss.partyID {
+		return nil, nil, peer.ErrDenied
+	}
 	idx, ok := swarm.SegIndex(req.GetSegName())
 	if !ok {
 		return nil, nil, peer.ErrNotFound

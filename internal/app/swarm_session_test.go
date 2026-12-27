@@ -127,3 +127,24 @@ func TestFetchSegmentSkipsPeersWhenHashUnknown(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, good, got) // never served the peer's POISON; fell back to Host
 }
+
+func TestSwarmServesOnlyAudienceMembers(t *testing.T) {
+	ss := newSwarmSession(&fakeTransport{}, "me", "host", "cid", swarm.RealClock(), swarm.DefaultConfig())
+	ss.setPartyID("p1")
+	ss.setPeers([]identity.NodeID{"me", "bob"})
+	ss.store(0, []byte("SEG"))
+	req := &peerv1.GetSwarmSegment{PartyId: "p1", SegName: "seg00000.ts"}
+
+	b, release, err := ss.SwarmSegment("bob", req)
+	require.NoError(t, err)
+	require.Equal(t, "SEG", string(b))
+	release()
+	_, _, err = ss.SwarmSegment("stranger", req)
+	require.ErrorIs(t, err, peer.ErrDenied)
+	_, _, err = ss.SwarmSegment("bob", &peerv1.GetSwarmSegment{PartyId: "other", SegName: "seg00000.ts"})
+	require.ErrorIs(t, err, peer.ErrDenied)
+
+	ss.OnSwarmHave("stranger", &peerv1.SwarmHave{Bitmap: []byte{1}, Epoch: 1})
+	_, known := ss.eng.PeerHasForTest("stranger", 0)
+	require.False(t, known, "a stranger can't make itself a source")
+}

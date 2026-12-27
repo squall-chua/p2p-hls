@@ -340,3 +340,22 @@ func TestViewerPushesDanmakuFromHostOnly(t *testing.T) {
 	pc.OnPartyDanmaku("stranger", &peerv1.PartyDanmaku{Text: "no"}) // not our host
 	require.Len(t, pc.out, 1)                                       // unchanged
 }
+
+func audienceOf(ids ...string) *peerv1.PartyAudience {
+	a := &peerv1.PartyAudience{}
+	for _, id := range ids {
+		a.Members = append(a.Members, &peerv1.AudienceMember{NodeId: id})
+	}
+	return a
+}
+
+func TestViewerAcceptsAudienceOnlyFromItsHost(t *testing.T) {
+	pc := newPartyCoordinator(nil, "viewer", party.RealClock(), party.DefaultConfig())
+	pc.OnPartyAudience("stranger", audienceOf("x"))
+	require.Empty(t, pc.audienceView())
+	pc.beginViewer("host")
+	pc.OnPartyAudience("stranger", audienceOf("x"))
+	require.Empty(t, pc.audienceView())
+	pc.OnPartyAudience("host", audienceOf("viewer", "bob"))
+	require.Len(t, pc.audienceView(), 2)
+}

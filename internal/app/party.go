@@ -179,6 +179,9 @@ func (pc *partyCoordinator) JoinParty(ctx context.Context, host identity.NodeID,
 				members = append(members, identity.NodeID(m.GetNodeId()))
 			}
 			ss.setPeers(members)
+			pc.mu.Lock()
+			pc.lastAudience = a.GetMembers()
+			pc.mu.Unlock()
 		}
 		ss.start()
 	}
@@ -243,8 +246,12 @@ func (pc *partyCoordinator) OnPartyState(remote identity.NodeID, s *peerv1.Party
 	v.OnState(fromWireState(s), pc.clock.Now())
 }
 
-func (pc *partyCoordinator) OnPartyAudience(_ identity.NodeID, a *peerv1.PartyAudience) {
+func (pc *partyCoordinator) OnPartyAudience(remote identity.NodeID, a *peerv1.PartyAudience) {
 	pc.mu.Lock()
+	if pc.viewer == nil || remote != pc.viewerHost {
+		pc.mu.Unlock()
+		return // only the Host defines the Audience: it decides whom we connect to and serve
+	}
 	pc.lastAudience = a.GetMembers()
 	ss := pc.swarm
 	pc.mu.Unlock()
