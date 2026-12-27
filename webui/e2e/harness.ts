@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(HERE, '../..')
-const BIN_NODE = path.join(REPO_ROOT, 'bin', 'node')
-const BIN_SIGNAL = path.join(REPO_ROOT, 'bin', 'signal-server')
+export const BIN_NODE = path.join(REPO_ROOT, 'bin', 'node')
+export const BIN_SIGNAL = path.join(REPO_ROOT, 'bin', 'signal-server')
 const SIGNAL_ADDR = '127.0.0.1:8080'
 const SIGNALING_URL = `ws://${SIGNAL_ADDR}/ws`
 const HOST_ADDR = '127.0.0.1:8801'
@@ -31,7 +31,7 @@ export function tokenFrom(url: string): string {
   return new URL(url).searchParams.get('token') ?? ''
 }
 
-function ensureBinaries() {
+export function ensureBinaries() {
   if (!existsSync(BIN_NODE)) {
     execFileSync('go', ['build', '-o', BIN_NODE, './cmd/node'], { cwd: REPO_ROOT, stdio: 'inherit' })
   }
@@ -47,7 +47,7 @@ function generateClip(dir: string): Promise<void> {
       '-y',
       '-f', 'lavfi', '-i', 'testsrc=duration=20:size=320x240:rate=15',
       '-f', 'lavfi', '-i', 'sine=frequency=440:duration=20',
-      '-c:v', 'libx264', '-c:a', 'aac', '-shortest', out,
+      '-c:v', 'libx264', '-g', '15', '-c:a', 'aac', '-shortest', out,
     ], { stdio: 'ignore' })
     ff.on('error', reject)
     ff.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg exited ${code}`))))

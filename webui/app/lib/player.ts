@@ -29,7 +29,14 @@ export function attachPlayer(opts: {
 }) {
   let hls: Hls | null = null
   if (Hls.isSupported()) {
-    hls = new Hls({ manifestLoadPolicy: patient, playlistLoadPolicy: patient, fragLoadPolicy: patient })
+    hls = new Hls({
+      // A video that is still being converted has a playlist without an end, like a live
+      // broadcast, and hls.js would start those near the newest Segment.
+      startPosition: 0,
+      manifestLoadPolicy: patient,
+      playlistLoadPolicy: patient,
+      fragLoadPolicy: patient,
+    })
     hls.loadSource(opts.src)
     hls.attachMedia(opts.video)
   } else {
@@ -37,12 +44,18 @@ export function attachPlayer(opts: {
     opts.video.src = opts.src
   }
   const destroyHls = () => { hls?.destroy(); hls = null }
-  if (opts.role === 'solo') return { close: destroyHls, sendDanmaku: (_text: string) => {} }
+  if (opts.role === 'solo') return { close: destroyHls, sendDanmaku: (_text: string) => false }
 
   const ws = new WebSocket(opts.wsURL)
   ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', role: opts.role }))
+  // sendDanmaku returns false if the connection is gone. One that is still opening
+  // sends it after the hello.
   const sendDanmaku = (text: string) => {
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: 'danmaku', text }))
+    const send = () => ws.send(JSON.stringify({ type: 'danmaku', text }))
+    if (ws.readyState === ws.CONNECTING) ws.addEventListener('open', send, { once: true })
+    else if (ws.readyState === ws.OPEN) send()
+    else return false
+    return true
   }
 
   if (opts.role === 'host') {

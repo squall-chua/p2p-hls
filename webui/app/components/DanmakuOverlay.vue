@@ -39,12 +39,13 @@ defineExpose({ add })
 </script>
 
 <template>
-  <div class="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+  <!-- starts below the row of buttons, which would cover the first lane -->
+  <div class="pointer-events-none absolute inset-x-0 bottom-0 top-12 z-10 overflow-hidden">
     <span
       v-for="f in flying"
       :key="f.id"
       class="danmaku-item"
-      :style="{ top: f.lane * 6 + 2 + '%' }"
+      :style="{ top: f.lane * 6 + '%' }"
       @animationend="onEnd(f.id)"
     ><span
       v-for="(r, i) in f.runs"
