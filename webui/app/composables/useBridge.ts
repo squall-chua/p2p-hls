@@ -63,7 +63,7 @@ export function useBridge() {
     endParty: () => api<void>('/api/party/end', { method: 'POST' }),
     audience: () => api<any[]>('/api/party/audience'),
     currentParty: () => api<CurrentParty>('/api/party/current'),
-    streamURL: (host: string, contentId: string) => `/s/${token}/${host}/${contentId}/index.m3u8`,
+    streamURL: (host: string, contentId: string) => `/s/${token}/${host}/${contentId}/playlist.m3u8`,
     thumbURL: (host: string, contentId: string) => `/s/${token}/${host}/${contentId}/thumb.jpg`,
     eventsURL: () => `/api/events?token=${encodeURIComponent(token)}`,
     partyWSURL: () => {

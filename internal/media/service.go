@@ -43,6 +43,9 @@ func (s *Service) Segment(remote identity.NodeID, contentID, name string) ([]byt
 	if !s.policy.Allowed(remote) {
 		return nil, peer.ErrDenied
 	}
+	if name == "thumb.jpg" {
+		return s.engine.Thumbnail(context.Background(), contentID)
+	}
 	data, _, err := s.engine.File(context.Background(), contentID, name)
 	if err != nil {
 		return nil, err
@@ -81,12 +84,9 @@ func (s *Service) OpenFile(remote identity.NodeID, contentID string) (io.ReadClo
 	if !s.policy.Allowed(remote) {
 		return nil, 0, peer.ErrDenied
 	}
-	title, ok, err := s.engine.store.Get(contentID)
+	title, err := s.engine.lookup(contentID)
 	if err != nil {
 		return nil, 0, err
-	}
-	if !ok {
-		return nil, 0, peer.ErrNotFound
 	}
 	f, err := os.Open(title.Path)
 	if err != nil {

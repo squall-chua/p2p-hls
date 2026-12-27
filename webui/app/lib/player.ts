@@ -3,6 +3,19 @@ import { hostMessageFor, planViewerActuation, parsePartyMessage } from './actuat
 
 export type Role = 'solo' | 'host' | 'viewer'
 
+// The host answers 503 until ffmpeg has produced the first segment, which takes a
+// while for a transcode that has to queue. hls.js gives up after a retry or two by
+// default, so keep asking for about two minutes.
+const patientRetry = { maxNumRetry: 60, retryDelayMs: 1000, maxRetryDelayMs: 2000 }
+const patient = {
+  default: {
+    maxTimeToFirstByteMs: 45_000,
+    maxLoadTimeMs: 60_000,
+    timeoutRetry: { maxNumRetry: 2, retryDelayMs: 0, maxRetryDelayMs: 0 },
+    errorRetry: patientRetry,
+  },
+}
+
 // attachPlayer wires hls.js to <video> and, for host/viewer, the /party WS.
 // onDrift is called with each viewer driftMs for the indicator.
 export function attachPlayer(opts: {
@@ -16,7 +29,7 @@ export function attachPlayer(opts: {
 }) {
   let hls: Hls | null = null
   if (Hls.isSupported()) {
-    hls = new Hls()
+    hls = new Hls({ manifestLoadPolicy: patient, playlistLoadPolicy: patient, fragLoadPolicy: patient })
     hls.loadSource(opts.src)
     hls.attachMedia(opts.video)
   } else {
