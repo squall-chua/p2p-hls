@@ -2,9 +2,12 @@ package signaling_test
 
 import (
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,11 +39,11 @@ func TestClientConnectsRegistersAndRelays(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	ca, err := signaling.Dial(ctx, wsURL, idA, "alice")
+	ca, err := signaling.Dial(ctx, wsURL, idA, "alice", "")
 	require.NoError(t, err)
 	defer ca.Close()
 
-	cb, err := signaling.Dial(ctx, wsURL, idB, "bob")
+	cb, err := signaling.Dial(ctx, wsURL, idB, "bob", "")
 	require.NoError(t, err)
 	defer cb.Close()
 
@@ -70,7 +73,7 @@ func TestRelaysClosesOnDisconnect(t *testing.T) {
 	id, _ := identity.Generate()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := signaling.Dial(ctx, wsURL, id, "alice")
+	c, err := signaling.Dial(ctx, wsURL, id, "alice", "")
 	require.NoError(t, err)
 	require.NoError(t, c.Close())
 	select {
@@ -87,10 +90,10 @@ func TestPresenceLeaveRemovesPeer(t *testing.T) {
 	idB, _ := identity.Generate()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ca, err := signaling.Dial(ctx, wsURL, idA, "alice")
+	ca, err := signaling.Dial(ctx, wsURL, idA, "alice", "")
 	require.NoError(t, err)
 	defer ca.Close()
-	cb, err := signaling.Dial(ctx, wsURL, idB, "bob")
+	cb, err := signaling.Dial(ctx, wsURL, idB, "bob", "")
 	require.NoError(t, err)
 
 	require.Eventually(t, func() bool {
@@ -112,4 +115,109 @@ func TestPresenceLeaveRemovesPeer(t *testing.T) {
 		}
 		return true
 	}, 2*time.Second, 20*time.Millisecond)
+}
+
+func sees(c *signaling.Client, id *identity.Identity) func() bool {
+	return func() bool {
+		for _, p := range c.Peers() {
+			if p.NodeID == string(id.NodeID()) {
+				return true
+			}
+		}
+		return false
+	}
+}
+
+// proxy forwards TCP to target and can cut every live connection, standing in
+// for a server restart or a network drop.
+type proxy struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newProxy(t *testing.T, target string) *proxy {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	p := &proxy{Listener: l}
+	t.Cleanup(func() { l.Close(); p.cut() })
+	go func() {
+		for {
+			in, err := l.Accept()
+			if err != nil {
+				return
+			}
+			out, err := net.Dial("tcp", target)
+			if err != nil {
+				in.Close()
+				continue
+			}
+			p.mu.Lock()
+			p.conns = append(p.conns, in, out)
+			p.mu.Unlock()
+			go func() { _, _ = io.Copy(in, out); in.Close() }()
+			go func() { _, _ = io.Copy(out, in); out.Close() }()
+		}
+	}()
+	return p
+}
+
+func (p *proxy) cut() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		c.Close()
+	}
+	p.conns = nil
+}
+
+func TestClientReconnectsAfterConnectionDrop(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(signalserver.New().HandleWS))
+	defer srv.Close()
+	px := newProxy(t, strings.TrimPrefix(srv.URL, "http://"))
+	idA, _ := identity.Generate()
+	idB, _ := identity.Generate()
+	ctx := context.Background()
+
+	ca, err := signaling.Dial(ctx, "ws://"+px.Addr().String()+"/ws", idA, "alice", "")
+	require.NoError(t, err)
+	defer ca.Close()
+	cb, err := signaling.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws", idB, "bob", "")
+	require.NoError(t, err)
+	defer cb.Close()
+	require.Eventually(t, sees(ca, idB), 2*time.Second, 10*time.Millisecond)
+
+	px.cut()
+	require.Eventually(t, func() bool { return !sees(ca, idB)() }, 2*time.Second, time.Millisecond, "presence is cleared while offline")
+	require.ErrorIs(t, ca.SendRelay(idB.NodeID(), nil), signaling.ErrOffline)
+
+	require.Eventually(t, sees(ca, idB), 5*time.Second, 10*time.Millisecond, "alice reconnects")
+	require.Eventually(t, sees(cb, idA), 5*time.Second, 10*time.Millisecond)
+	require.NoError(t, cb.SendRelay(idA.NodeID(), []byte("again")))
+	select {
+	case rel := <-ca.Relays():
+		require.Equal(t, "again", string(rel.Payload))
+	case <-time.After(2 * time.Second):
+		t.Fatal("relays must keep flowing on the same channel after a reconnect")
+	}
+}
+
+// Two nodes sharing an identity must not evict each other in a loop.
+func TestSupersededClientStaysOffline(t *testing.T) {
+	wsURL := clientServerURL(t)
+	id, _ := identity.Generate()
+	old, err := signaling.Dial(context.Background(), wsURL, id, "old", "")
+	require.NoError(t, err)
+	defer old.Close()
+	cur, err := signaling.Dial(context.Background(), wsURL, id, "new", "")
+	require.NoError(t, err)
+	defer cur.Close()
+	select {
+	case _, ok := <-old.Relays():
+		require.False(t, ok, "superseded client gives up")
+	case <-time.After(3 * time.Second):
+		t.Fatal("superseded client kept running")
+	}
+	require.NoError(t, cur.SendRelay(id.NodeID(), nil), "newer client is unaffected")
 }

@@ -146,3 +146,67 @@ func TestRegisterRejectsBadSignature(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, signaling.TypeError, typ)
 }
+
+func TestTokenRequiredWhenSet(t *testing.T) {
+	s := signalserver.New()
+	s.Token = "s3cret"
+	srv := httptest.NewServer(http.HandlerFunc(s.HandleWS))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	for tok, want := range map[string]int{"": 401, "wrong": 401, "s3cret": 101} {
+		conn, resp, _ := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + tok}})
+		require.Equal(t, want, resp.StatusCode, "token %q", tok)
+		if conn != nil {
+			conn.Close()
+		}
+	}
+}
+
+func TestMaxClientsCountsUnregisteredConnections(t *testing.T) {
+	s := signalserver.New()
+	s.MaxClients = 1
+	srv := httptest.NewServer(http.HandlerFunc(s.HandleWS))
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	first, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.NoError(t, err)
+	_, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	require.Error(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	first.Close()
+	require.Eventually(t, func() bool {
+		c, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+		if err == nil {
+			c.Close()
+		}
+		return err == nil
+	}, 2*time.Second, 20*time.Millisecond, "a closed connection frees its slot")
+}
+
+func requireDropped(t *testing.T, conn *websocket.Conn) {
+	t.Helper()
+	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		if _, _, err := conn.ReadMessage(); err != nil {
+			require.NotContains(t, err.Error(), "i/o timeout", "server should have dropped the connection")
+			return
+		}
+	}
+}
+
+func TestOversizeMessageAndFloodAreDisconnected(t *testing.T) {
+	wsURL := newServer(t)
+	idA, _ := identity.Generate()
+	big, _ := dialAndRegister(t, wsURL, idA, "big")
+	_ = big.WriteMessage(websocket.TextMessage, make([]byte, 65*1024))
+	requireDropped(t, big)
+
+	idB, _ := identity.Generate()
+	flood, _ := dialAndRegister(t, wsURL, idB, "flood")
+	for i := 0; i < 500; i++ {
+		if flood.WriteMessage(websocket.TextMessage, []byte("{}")) != nil {
+			break
+		}
+	}
+	requireDropped(t, flood)
+}

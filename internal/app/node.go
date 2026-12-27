@@ -62,7 +62,10 @@ func (r relaySignaler) SendSignal(to identity.NodeID, s peer.SignedSignal) error
 
 // NewNode connects to signaling and starts routing inbound relays.
 func NewNode(ctx context.Context, self *identity.Identity, displayName string, cfg Config) (*Node, error) {
-	client, err := signaling.Dial(ctx, cfg.SignalingURL, self, displayName)
+	if err := cfg.checkSignalingURL(); err != nil {
+		return nil, err
+	}
+	client, err := signaling.Dial(ctx, cfg.SignalingURL, self, displayName, cfg.SignalingToken)
 	if err != nil {
 		return nil, err
 	}
