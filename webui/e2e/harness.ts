@@ -146,14 +146,14 @@ export async function startCluster(): Promise<Cluster> {
     // Resolve the host's contentId via its own library API.
     const token = tokenFrom(host.url)
     const base = new URL(host.url).origin
-    // Indexing runs in the background after the UI is up.
+    // Indexing runs in the background after the UI is up; a video is listed before it has its ID.
     let titles: Array<{ contentId: string }> = []
-    for (let i = 0; i < 60 && !titles.length; i++) {
+    for (let i = 0; i < 60 && !titles[0]?.contentId; i++) {
       const res = await fetch(`${base}/api/library`, { headers: { Authorization: `Bearer ${token}` } })
       titles = (await res.json()) as Array<{ contentId: string }>
-      if (!titles.length) await new Promise((r) => setTimeout(r, 250))
+      if (!titles[0]?.contentId) await new Promise((r) => setTimeout(r, 250))
     }
-    if (!titles.length) throw new Error('host library is empty; expected the sample clip')
+    if (!titles[0]?.contentId) throw new Error('the sample clip never became ready in the host library')
 
     return {
       hostURL: host.url,
