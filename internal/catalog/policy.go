@@ -19,16 +19,18 @@ const (
 type Policy struct {
 	mu    sync.RWMutex
 	def   Visibility
-	allow map[identity.NodeID]bool
-	block map[identity.NodeID]bool
+	allow map[identity.NodeID]bool // config allow_list
+	block map[identity.NodeID]bool // config block_list
+
+	approved map[identity.NodeID]bool // granted from the UI; revocable
 }
 
 // NewPolicy creates a Policy with the given default visibility.
 func NewPolicy(def Visibility) *Policy {
-	return &Policy{def: def, allow: map[identity.NodeID]bool{}, block: map[identity.NodeID]bool{}}
+	return &Policy{def: def, allow: map[identity.NodeID]bool{}, block: map[identity.NodeID]bool{}, approved: map[identity.NodeID]bool{}}
 }
 
-// Allowed evaluates: block always denies; restricted => allow-list only;
+// Allowed evaluates: block always denies; restricted => allow-list or approved;
 // public => everyone except block.
 func (p *Policy) Allowed(node identity.NodeID) bool {
 	p.mu.RLock()
@@ -39,7 +41,18 @@ func (p *Policy) Allowed(node identity.NodeID) bool {
 	if p.def == VisibilityPublic {
 		return true
 	}
-	return p.allow[node]
+	return p.allow[node] || p.approved[node]
+}
+
+// SetApproved grants or revokes access given from the UI.
+func (p *Policy) SetApproved(node identity.NodeID, ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if ok {
+		p.approved[node] = true
+	} else {
+		delete(p.approved, node)
+	}
 }
 
 func (p *Policy) AddAllow(node identity.NodeID) {

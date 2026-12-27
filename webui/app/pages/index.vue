@@ -1,15 +1,17 @@
 <script setup lang="ts">
-import { useBridge, type CurrentParty, type AccessRequest } from '~/composables/useBridge'
+import { useBridge, type CurrentParty, type AccessRequest, type Approval } from '~/composables/useBridge'
 import { useLiveData } from '~/composables/useLiveData'
 
 const bridge = useBridge()
 const me = ref(bridge.name || bridge.nodeId)
 const requests = ref<AccessRequest[]>([])
+const approvals = ref<Approval[]>([])
 const library = ref<any[]>([])
 const watching = ref<CurrentParty | null>(null)
 
 async function refetch(kind = 'all') {
   if (kind === 'all' || kind === 'requests') requests.value = await bridge.requests()
+  if (kind === 'all' || kind === 'requests') approvals.value = await bridge.approvals()
   if (kind === 'all') library.value = await bridge.library()
   if (kind === 'all' || kind === 'now-watching') watching.value = await bridge.currentParty()
 }
@@ -106,6 +108,16 @@ onBeforeUnmount(() => live?.stop())
         <UBadge color="warning" variant="soft" size="sm">{{ requests.length }}</UBadge>
       </div>
       <RequestList :requests="requests" @resolved="refetch('requests')" />
+    </section>
+
+    <!-- approved peers -->
+    <section v-if="approvals.length" class="mb-8">
+      <div class="mb-3 flex items-center gap-2">
+        <UIcon name="i-lucide-user-round-check" class="size-4 text-success" />
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-dimmed">People with access</h2>
+        <UBadge color="neutral" variant="soft" size="sm">{{ approvals.length }}</UBadge>
+      </div>
+      <ApprovalList :approvals="approvals" @changed="refetch('requests')" />
     </section>
 
     <!-- library -->

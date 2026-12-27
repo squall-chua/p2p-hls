@@ -371,3 +371,17 @@ func TestLosingTheHostEndsTheViewedParty(t *testing.T) {
 	require.False(t, pc.currentParty().active)
 	require.Equal(t, 1, ended)
 }
+
+func TestKickRemovesMemberAndTellsThem(t *testing.T) {
+	cs := &captureSender{}
+	pc := newPartyCoordinator(cs, "host", party.RealClock(), party.DefaultConfig())
+	defer pc.close()
+	pc.StartParty("cid")
+	_, err := pc.OnJoinParty("bob", "cid")
+	require.NoError(t, err)
+	pc.kick("bob")
+	require.Empty(t, pc.audienceView())
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	require.NotNil(t, cs.sent[len(cs.sent)-1].env.GetPartyEnded())
+}

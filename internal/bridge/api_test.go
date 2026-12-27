@@ -23,6 +23,7 @@ type fakeControl struct {
 	pending  []bridge.RequestView
 	approved []string
 	rejected []string
+	revoked  []string
 	reqMsg   string
 	started  string
 	joined   [2]string
@@ -47,7 +48,11 @@ func (f *fakeControl) RequestAccess(_ context.Context, _, msg string) error {
 func (f *fakeControl) PendingRequests() []bridge.RequestView { return f.pending }
 func (f *fakeControl) Approve(p string) error                { f.approved = append(f.approved, p); return nil }
 func (f *fakeControl) Reject(p string) error                 { f.rejected = append(f.rejected, p); return nil }
-func (f *fakeControl) StartParty(cid string) string          { f.started = cid; return "pid:" + cid }
+func (f *fakeControl) Approvals() ([]bridge.PeerView, error) {
+	return []bridge.PeerView{{NodeID: "n7"}}, nil
+}
+func (f *fakeControl) Revoke(p string) error        { f.revoked = append(f.revoked, p); return nil }
+func (f *fakeControl) StartParty(cid string) string { f.started = cid; return "pid:" + cid }
 func (f *fakeControl) JoinParty(_ context.Context, host, cid string) error {
 	f.joined = [2]string{host, cid}
 	return nil
@@ -251,6 +256,27 @@ func TestAPIRejectsMissingToken(t *testing.T) {
 	resp, _ := http.Get(base + "/api/self") // no Authorization header
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("want 403, got %d", resp.StatusCode)
+	}
+}
+
+func TestAPIApprovalsListAndRevoke(t *testing.T) {
+	c := &fakeControl{}
+	_, base := newTestBridge(t, c)
+	resp := apiGET(t, base, "/api/approvals")
+	defer resp.Body.Close()
+	var got []bridge.PeerView
+	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil || len(got) != 1 || got[0].NodeID != "n7" {
+		t.Fatalf("approvals = %v, %v", got, err)
+	}
+	req, _ := http.NewRequest(http.MethodPost, base+"/api/approvals/n7/revoke", nil)
+	req.Header.Set("Authorization", "Bearer secret-token")
+	r2, err := http.DefaultClient.Do(req)
+	if err != nil || r2.StatusCode != http.StatusOK {
+		t.Fatalf("revoke: %v %v", r2, err)
+	}
+	r2.Body.Close()
+	if len(c.revoked) != 1 || c.revoked[0] != "n7" {
+		t.Fatalf("revoked = %v", c.revoked)
 	}
 }
 

@@ -251,6 +251,25 @@ func (pc *partyCoordinator) peerGone(remote identity.NodeID) {
 	}
 }
 
+// kick removes remote from the party we host and tells it so.
+func (pc *partyCoordinator) kick(remote identity.NodeID) {
+	pc.mu.Lock()
+	h := pc.host
+	pc.mu.Unlock()
+	if h == nil {
+		return
+	}
+	if _, member := h.Member(remote); !member {
+		return
+	}
+	if pc.send != nil {
+		_ = pc.send.sendTo(remote, &peerv1.Envelope{Body: &peerv1.Envelope_PartyEnded{
+			PartyEnded: &peerv1.PartyEnded{PartyId: h.PartyID(), Reason: "access revoked"},
+		}})
+	}
+	pc.OnLeaveParty(remote, "")
+}
+
 func (pc *partyCoordinator) OnPartyState(remote identity.NodeID, s *peerv1.PartyState) {
 	pc.mu.Lock()
 	v, vh := pc.viewer, pc.viewerHost

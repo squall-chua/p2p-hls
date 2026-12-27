@@ -67,6 +67,8 @@ type Control interface {
 	PendingRequests() []RequestView
 	Approve(peer string) error
 	Reject(peer string) error
+	Approvals() ([]PeerView, error)
+	Revoke(peer string) error
 	StartParty(contentID string) string
 	JoinParty(ctx context.Context, host, contentID string) error
 	LeaveParty()
@@ -152,6 +154,24 @@ func (b *Bridge) handleAPI(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, lib)
 	case path == "requests" && r.Method == http.MethodGet:
 		writeJSON(w, c.PendingRequests())
+	case path == "approvals" && r.Method == http.MethodGet:
+		peers, err := c.Approvals()
+		if err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		writeJSON(w, peers)
+	case strings.HasPrefix(path, "approvals/") && r.Method == http.MethodPost:
+		id, action, _ := splitPeerPath(path, "approvals/")
+		if action != "revoke" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := c.Revoke(id); err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 	case strings.HasPrefix(path, "peers/"):
 		id, action, _ := splitPeerPath(path, "peers/")
 		switch {

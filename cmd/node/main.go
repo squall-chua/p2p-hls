@@ -87,6 +87,9 @@ func main() {
 	}
 
 	catalogSvc := catalog.NewService(store, policy, catalog.NewRequests(), cfg.SharedFolders)
+	if err := catalogSvc.LoadApprovals(); err != nil {
+		fatal(err)
+	}
 	node.SetCatalog(catalogSvc)
 
 	node.SetMedia(media.NewService(media.NewEngine(store, media.ExecRunner{}, cacheDir), policy))

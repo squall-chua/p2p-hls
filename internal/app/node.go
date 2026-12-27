@@ -541,11 +541,28 @@ func (n *Node) ApproveAccess(remote identity.NodeID) error {
 	if svc == nil {
 		return fmt.Errorf("app: no catalog installed")
 	}
-	svc.Approve(remote)
+	if err := svc.Approve(remote); err != nil {
+		return err
+	}
 	if sess != nil {
 		return sess.SendAccessGranted()
 	}
 	return nil
+}
+
+// RevokeAccess withdraws an earlier approval and drops remote from our party.
+func (n *Node) RevokeAccess(remote identity.NodeID) error {
+	n.mu.Lock()
+	svc := n.catalog
+	n.mu.Unlock()
+	if svc == nil {
+		return fmt.Errorf("app: no catalog installed")
+	}
+	err := svc.Revoke(remote)
+	if !svc.Allowed(remote) {
+		n.party.kick(remote)
+	}
+	return err
 }
 
 // RejectAccess clears remote's pending request without granting access.

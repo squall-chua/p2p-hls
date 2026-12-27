@@ -72,6 +72,33 @@ func (n *Node) Approve(peerID string) error { return n.ApproveAccess(identity.No
 
 func (n *Node) Reject(peerID string) error { return n.RejectAccess(identity.NodeID(peerID)) }
 
+func (n *Node) Revoke(peerID string) error { return n.RevokeAccess(identity.NodeID(peerID)) }
+
+// Approvals lists the Nodes approved from the UI.
+func (n *Node) Approvals() ([]bridge.PeerView, error) {
+	n.mu.Lock()
+	svc := n.catalog
+	n.mu.Unlock()
+	if svc == nil {
+		return nil, nil
+	}
+	ids, err := svc.Approvals()
+	if err != nil {
+		return nil, err
+	}
+	online := make(map[string]bridge.PeerView)
+	for _, p := range n.Presence() {
+		online[p.NodeID] = p
+	}
+	out := make([]bridge.PeerView, 0, len(ids))
+	for _, id := range ids {
+		p := online[id]
+		p.NodeID = id
+		out = append(out, p)
+	}
+	return out, nil
+}
+
 func (n *Node) LeaveParty() { n.party.LeaveParty() }
 
 func (n *Node) EndParty(reason string) { n.party.EndParty(reason) }

@@ -119,11 +119,33 @@ func (s *Service) Requests() *Requests { return s.reqs }
 // other subsystems (e.g. watch-party admission) reuse the same decision.
 func (s *Service) Allowed(node identity.NodeID) bool { return s.policy.Allowed(node) }
 
-// Approve allows the Node and clears its pending request.
-func (s *Service) Approve(node identity.NodeID) {
-	s.reqs.Take(node)
-	s.policy.AddAllow(node)
+// LoadApprovals restores access granted in earlier runs.
+func (s *Service) LoadApprovals() error {
+	ids, err := s.store.Approvals()
+	for _, id := range ids {
+		s.policy.SetApproved(identity.NodeID(id), true)
+	}
+	return err
 }
+
+// Approve allows the Node, now and after a restart, and clears its pending request.
+func (s *Service) Approve(node identity.NodeID) error {
+	if err := s.store.AddApproval(string(node)); err != nil {
+		return err
+	}
+	s.reqs.Take(node)
+	s.policy.SetApproved(node, true)
+	return nil
+}
+
+// Revoke withdraws an approval. Nodes on the config's allow_list stay allowed.
+func (s *Service) Revoke(node identity.NodeID) error {
+	s.policy.SetApproved(node, false) // first: a storage error must not leave access open
+	return s.store.RemoveApproval(string(node))
+}
+
+// Approvals lists the Nodes approved from the UI.
+func (s *Service) Approvals() ([]string, error) { return s.store.Approvals() }
 
 // Reject clears a pending request without granting access. It does not block the
 // Node, so it may request again later.

@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS titles (
 	added_unix     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_titles_path ON titles(path);
+CREATE TABLE IF NOT EXISTS approvals (
+	node_id TEXT PRIMARY KEY
+);
 `
 
 // OpenStore opens (creating if needed) the SQLite index at path.
@@ -81,6 +84,36 @@ func (s *Store) Upsert(t Title) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// Approvals lists the Nodes the User granted access to.
+func (s *Store) Approvals() ([]string, error) {
+	rows, err := s.db.Query(`SELECT node_id FROM approvals ORDER BY node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// AddApproval remembers that the User granted nodeID access.
+func (s *Store) AddApproval(nodeID string) error {
+	_, err := s.db.Exec(`INSERT OR IGNORE INTO approvals (node_id) VALUES (?)`, nodeID)
+	return err
+}
+
+// RemoveApproval forgets a granted approval.
+func (s *Store) RemoveApproval(nodeID string) error {
+	_, err := s.db.Exec(`DELETE FROM approvals WHERE node_id = ?`, nodeID)
+	return err
 }
 
 // Get returns the Title with the given Content ID.

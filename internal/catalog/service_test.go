@@ -96,3 +96,23 @@ func TestLibraryReportsFolderForTitle(t *testing.T) {
 	require.Equal(t, "Movies/Action", titles[0].GetRelDir())
 	require.Equal(t, "MyMovies", titles[0].GetRootLabel())
 }
+
+func TestApprovalsSurviveRestartUntilRevoked(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "i.db")
+	bob := identity.NodeID("bob")
+	open := func() *catalog.Service { // a fresh process: new policy, same database
+		store, err := library.OpenStore(db)
+		require.NoError(t, err)
+		t.Cleanup(func() { store.Close() })
+		svc := catalog.NewService(store, catalog.NewPolicy(catalog.VisibilityRestricted), catalog.NewRequests(), nil)
+		require.NoError(t, svc.LoadApprovals())
+		return svc
+	}
+	require.NoError(t, open().Approve(bob))
+
+	svc := open()
+	require.True(t, svc.Allowed(bob))
+	require.NoError(t, svc.Revoke(bob))
+	require.False(t, svc.Allowed(bob))
+	require.False(t, open().Allowed(bob))
+}
