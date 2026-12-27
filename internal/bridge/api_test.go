@@ -253,3 +253,25 @@ func TestAPIRejectsMissingToken(t *testing.T) {
 		t.Fatalf("want 403, got %d", resp.StatusCode)
 	}
 }
+
+// DNS rebinding: a foreign name resolving to 127.0.0.1 must not get the page
+// that carries the session token.
+func TestRejectsNonLoopbackHostHeader(t *testing.T) {
+	_, base := newTestBridge(t, &fakeControl{})
+	port := base[strings.LastIndex(base, ":"):]
+	for host, want := range map[string]int{
+		"evil.example" + port: 403, "127.0.0.1.evil.example": 403,
+		"127.0.0.1" + port: 200, "localhost" + port: 200, "[::1]" + port: 200,
+	} {
+		req, _ := http.NewRequest(http.MethodGet, base+"/", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Host %q: status %d, want %d", host, resp.StatusCode, want)
+		}
+	}
+}
