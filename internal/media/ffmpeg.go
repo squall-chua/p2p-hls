@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/squall-chua/p2p-hls/internal/library"
+	"github.com/squall-chua/p2p-hls/internal/proc"
 )
 
 // Runner executes an ffmpeg invocation. Implemented by ExecRunner; faked in tests.
@@ -83,7 +84,7 @@ func (e ExecRunner) Run(ctx context.Context, args []string) error {
 		bin = "ffmpeg"
 	}
 	args = append([]string{"-nostdin", "-hide_banner", "-loglevel", "error"}, args...)
-	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd := proc.Quiet(exec.CommandContext(ctx, bin, args...))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
