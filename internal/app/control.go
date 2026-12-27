@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
 
 	"github.com/squall-chua/p2p-hls/internal/bridge"
 	"github.com/squall-chua/p2p-hls/internal/identity"
+	"github.com/squall-chua/p2p-hls/internal/library"
+	"github.com/squall-chua/p2p-hls/internal/signaling"
 	peerv1 "github.com/squall-chua/p2p-hls/proto/peer/v1"
 )
 
@@ -28,18 +31,110 @@ func (n *Node) Presence() []bridge.PeerView {
 	return out
 }
 
+// Status reports whether we are connected to signaling and, if not, why.
+func (n *Node) Status() bridge.StatusView {
+	switch err := n.client.Err(); {
+	case err == nil:
+		role := n.client.Role()
+		return bridge.StatusView{
+			Online:     true,
+			Role:       role,
+			CanInvite:  (role == "" || role == signaling.RoleAdmin) && n.inviteURL(n.sharedToken) != "",
+			OneTimeUse: role != "",
+		}
+	case errors.Is(err, signaling.ErrBadToken):
+		return bridge.StatusView{Error: "The server refused your invite. Ask for a new one."}
+	case errors.Is(err, signaling.ErrNotMember):
+		return bridge.StatusView{Error: "You're not in this group. Ask an admin for a new invite."}
+	case errors.Is(err, signaling.ErrSuperseded):
+		return bridge.StatusView{Error: "This app is already open somewhere else with the same identity."}
+	default:
+		return bridge.StatusView{Error: "Can't reach the server. Trying again…"}
+	}
+}
+
+// Invite returns what lets someone else join this group: a new one-time invite if
+// the server keeps a member list, otherwise the one the whole group shares.
+func (n *Node) Invite(ctx context.Context) (bridge.InviteView, error) {
+	view := func(token string) bridge.InviteView {
+		link := n.inviteURL(token)
+		return bridge.InviteView{Link: link, Code: codeFor(link)}
+	}
+	if n.client.Role() == "" {
+		return view(n.sharedToken), nil
+	}
+	resp, err := n.client.Admin(ctx, signaling.ActionCreateInvite, "")
+	if err != nil {
+		return bridge.InviteView{}, err
+	}
+	n.hub.publish(Event{Type: "presence"}) // the count of unused invites changed
+	return view(resp.Code), nil
+}
+
+// CancelInvites makes every unused one-time link stop working.
+func (n *Node) CancelInvites(ctx context.Context) error {
+	_, err := n.client.Admin(ctx, signaling.ActionCancelInvites, "")
+	return err
+}
+
+// Members lists everyone in the group, for admins.
+func (n *Node) Members(ctx context.Context) (bridge.MembersView, error) {
+	resp, err := n.client.Admin(ctx, signaling.ActionListMembers, "")
+	if err != nil {
+		return bridge.MembersView{}, err
+	}
+	out := bridge.MembersView{PendingInvites: resp.PendingInvites, Members: make([]bridge.MemberView, 0, len(resp.Members))}
+	for _, m := range resp.Members {
+		self := m.NodeID == string(n.self.NodeID())
+		out.Members = append(out.Members, bridge.MemberView{
+			NodeID: m.NodeID, DisplayName: m.DisplayName, Role: m.Role, Self: self,
+			Online: self || n.Sees(identity.NodeID(m.NodeID)),
+		})
+	}
+	return out, nil
+}
+
+// RemoveMember puts someone out of the group.
+func (n *Node) RemoveMember(ctx context.Context, nodeID string) error {
+	_, err := n.client.Admin(ctx, signaling.ActionRemoveMember, identity.NodeID(nodeID))
+	return err
+}
+
 func (n *Node) Library() ([]bridge.TitleView, error) {
 	n.mu.Lock()
-	svc := n.catalog
+	svc, indexer := n.catalog, n.indexer
 	n.mu.Unlock()
 	if svc == nil {
 		return nil, nil
+	}
+	// Before the Titles: a file read in between is then listed twice for a moment,
+	// rather than not at all.
+	var pending []library.PendingFile
+	if indexer != nil {
+		pending = indexer.Pending()
 	}
 	metas, err := svc.Library()
 	if err != nil {
 		return nil, err
 	}
-	return toTitleViews(metas), nil
+	out := toTitleViews(metas)
+	for _, p := range pending {
+		v := bridge.TitleView{DisplayTitle: p.DisplayTitle, PendingID: p.Path}
+		v.RootLabel, v.RelDir = svc.Folder(p.Path)
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+// PrepareTitle reads a pending Title ahead of the others.
+func (n *Node) PrepareTitle(ctx context.Context, pendingID string) (string, error) {
+	n.mu.Lock()
+	indexer := n.indexer
+	n.mu.Unlock()
+	if indexer == nil {
+		return "", errors.New("nothing is shared")
+	}
+	return indexer.Prepare(ctx, pendingID)
 }
 
 func (n *Node) Catalog(ctx context.Context, peerID string) ([]bridge.TitleView, error) {

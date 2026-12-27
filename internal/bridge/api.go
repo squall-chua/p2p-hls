@@ -14,6 +14,29 @@ type SelfView struct {
 	NodeID      string `json:"nodeId"`
 	DisplayName string `json:"displayName"`
 }
+
+// StatusView is the Node's connection to the signaling server. Error says why it
+// is offline, in words for the User.
+type StatusView struct {
+	Online     bool   `json:"online"`
+	Error      string `json:"error"`
+	Role       string `json:"role"` // "admin" | "member" | "" if the server keeps no member list
+	CanInvite  bool   `json:"canInvite"`
+	OneTimeUse bool   `json:"oneTimeUse"` // each invite link works once
+}
+
+// MembersView is the group as an admin sees it.
+type MembersView struct {
+	Members        []MemberView `json:"members"`
+	PendingInvites int          `json:"pendingInvites"` // unused invite links
+}
+type MemberView struct {
+	NodeID      string `json:"nodeId"`
+	DisplayName string `json:"displayName"`
+	Role        string `json:"role"`
+	Online      bool   `json:"online"`
+	Self        bool   `json:"self"`
+}
 type PeerView struct {
 	NodeID      string `json:"nodeId"`
 	DisplayName string `json:"displayName"`
@@ -34,6 +57,9 @@ type TitleView struct {
 	PartyViewers int    `json:"partyViewers"`
 	RelDir       string `json:"relDir"`    // Title's dir relative to its Shared-folder root; "" = root level
 	RootLabel    string `json:"rootLabel"` // disambiguated basename of that Shared folder
+	// PendingID is set, and ContentID isn't, until this Node has read the file. Only in
+	// its own Library.
+	PendingID string `json:"pendingId,omitempty"`
 }
 
 // LivePartyView is one live Watch Party on a peer's Library: which Title and its
@@ -59,8 +85,15 @@ type CurrentPartyView struct {
 // interface, not on *app.Node, so handlers unit-test against a fake.
 type Control interface {
 	Self() SelfView
+	Status() StatusView
+	Invite(ctx context.Context) (InviteView, error)
+	CancelInvites(ctx context.Context) error
+	Members(ctx context.Context) (MembersView, error)
+	RemoveMember(ctx context.Context, nodeID string) error
 	Presence() []PeerView
 	Library() ([]TitleView, error)
+	// PrepareTitle reads a pending Title ahead of the others and returns its Content ID.
+	PrepareTitle(ctx context.Context, pendingID string) (contentID string, err error)
 	Catalog(ctx context.Context, peer string) ([]TitleView, error)         // ErrDenied -> 403
 	LiveParties(ctx context.Context, peer string) ([]LivePartyView, error) // ErrDenied -> 403
 	RequestAccess(ctx context.Context, peer, message string) error
@@ -132,15 +165,55 @@ func (b *Bridge) handleAPI(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	b.mu.Lock()
-	c := b.control
+	c, setup, shell := b.control, b.setup, b.shell
 	b.mu.Unlock()
+	if shell != nil && handleShell(w, r, path, shell) {
+		return
+	}
+	if setup != nil && path == "setup" && r.Method == http.MethodPost {
+		handleSetup(w, r, setup)
+		return
+	}
 	if c == nil {
 		http.NotFound(w, r)
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/api/")
 	switch {
+	case path == "status" && r.Method == http.MethodGet:
+		writeJSON(w, c.Status())
+	case path == "invites" && r.Method == http.MethodPost:
+		invite, err := c.Invite(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		writeJSON(w, invite)
+	case path == "invites/cancel" && r.Method == http.MethodPost:
+		if err := c.CancelInvites(r.Context()); err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	case path == "members" && r.Method == http.MethodGet:
+		members, err := c.Members(r.Context())
+		if err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		writeJSON(w, members)
+	case strings.HasPrefix(path, "members/") && r.Method == http.MethodPost:
+		id, action, _ := splitPeerPath(path, "members/")
+		if action != "remove" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := c.RemoveMember(r.Context(), id); err != nil {
+			http.Error(w, err.Error(), statusForErr(err))
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 	case path == "self" && r.Method == http.MethodGet:
 		writeJSON(w, c.Self())
 	case path == "presence" && r.Method == http.MethodGet:
@@ -152,6 +225,20 @@ func (b *Bridge) handleAPI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, lib)
+	case path == "library/prepare" && r.Method == http.MethodPost:
+		var body struct {
+			PendingID string `json:"pendingId"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		id, err := c.PrepareTitle(r.Context(), body.PendingID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		writeJSON(w, map[string]string{"contentId": id})
 	case path == "requests" && r.Method == http.MethodGet:
 		writeJSON(w, c.PendingRequests())
 	case path == "approvals" && r.Method == http.MethodGet:

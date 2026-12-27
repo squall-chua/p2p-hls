@@ -37,6 +37,8 @@ type Bridge struct {
 	events       Subscriber
 	selfNodeID   string
 	selfName     string
+	shell        Shell
+	setup        func(context.Context, SetupRequest) error // set only during first run
 }
 
 // New constructs a Bridge that requires the given session token.
@@ -102,6 +104,9 @@ func isLoopbackHost(host string) bool {
 // BaseURL returns the http://127.0.0.1:PORT base.
 func (b *Bridge) BaseURL() string { return "http://" + b.ln.Addr().String() }
 
+// Shutdown stops the server after letting requests in progress finish.
+func (b *Bridge) Shutdown(ctx context.Context) error { return b.srv.Shutdown(ctx) }
+
 // Close stops the server.
 func (b *Bridge) Close() error { return b.srv.Close() }
 
@@ -117,7 +122,7 @@ func (b *Bridge) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, node, cid, name := parts[0], parts[1], parts[2], parts[3]
-	if token != b.token {
+	if token != b.token || b.streamer == nil { // no streamer during first run
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

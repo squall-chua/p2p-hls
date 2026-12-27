@@ -86,7 +86,8 @@ func (b *Bridge) bootstrapJSON() string {
 		Token  string `json:"token"`
 		NodeID string `json:"nodeId"`
 		Name   string `json:"name"`
-	}{b.token, b.selfNodeID, b.selfName})
+		Setup  bool   `json:"setup,omitempty"`
+	}{b.token, b.selfNodeID, b.selfName, b.setup != nil})
 	if err != nil {
 		return "{}"
 	}

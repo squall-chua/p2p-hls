@@ -68,6 +68,12 @@ func (s *Service) Library() ([]*peerv1.TitleMeta, error) {
 	return out, nil
 }
 
+// Folder returns where the Library shows a file: under which Shared folder's label, and
+// in which directory below it.
+func (s *Service) Folder(path string) (rootLabel, relDir string) {
+	return folderFor(path, s.roots, s.rootLabels)
+}
+
 // GetMetadata returns one Title's metadata, or peer.ErrDenied/peer.ErrNotFound.
 func (s *Service) GetMetadata(remote identity.NodeID, contentID string) (*peerv1.TitleMeta, error) {
 	if !s.policy.Allowed(remote) {

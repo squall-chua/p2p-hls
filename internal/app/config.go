@@ -21,6 +21,9 @@ type Config struct {
 	// AllowInsecureSignaling permits ws:// to a non-loopback server.
 	AllowInsecureSignaling bool `toml:"allow_insecure_signaling"`
 
+	// Groups are all those the User has joined; SignalingURL is the current one.
+	Groups []Group `toml:"groups"`
+
 	STUNServers       []string     `toml:"stun_servers"`
 	TURNServers       []TURNServer `toml:"turn_servers"`
 	SharedFolders     []string     `toml:"shared_folders"`

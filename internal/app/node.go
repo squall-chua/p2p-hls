@@ -17,6 +17,7 @@ import (
 	"github.com/squall-chua/p2p-hls/internal/bridge"
 	"github.com/squall-chua/p2p-hls/internal/catalog"
 	"github.com/squall-chua/p2p-hls/internal/identity"
+	"github.com/squall-chua/p2p-hls/internal/library"
 	"github.com/squall-chua/p2p-hls/internal/party"
 	"github.com/squall-chua/p2p-hls/internal/peer"
 	"github.com/squall-chua/p2p-hls/internal/signaling"
@@ -34,6 +35,8 @@ type localMedia interface {
 type Node struct {
 	self        *identity.Identity
 	displayName string
+	inviteURL   func(token string) string
+	sharedToken string // of a server without a member list
 	client      *signaling.Client
 	rtcCfg      webrtc.Configuration
 	rtcAPI      *webrtc.API
@@ -43,6 +46,7 @@ type Node struct {
 	closed   bool
 	catalog  *catalog.Service
 	media    peer.MediaHandler
+	indexer  *library.Scanner
 	party    *partyCoordinator
 	hub      *hub
 }
@@ -64,15 +68,18 @@ func (r relaySignaler) SendSignal(to identity.NodeID, s peer.SignedSignal) error
 	return r.client.SendRelay(to, wrapped)
 }
 
-// NewNode connects to signaling and starts routing inbound relays.
+// firstConnectWait bounds how long an unreachable server holds up startup.
+const firstConnectWait = 5 * time.Second
+
+// NewNode connects to signaling and starts routing inbound relays. If the server
+// can't be reached the Node starts offline and keeps trying.
 func NewNode(ctx context.Context, self *identity.Identity, displayName string, cfg Config) (*Node, error) {
 	if err := cfg.checkSignalingURL(); err != nil {
 		return nil, err
 	}
-	client, err := signaling.Dial(ctx, cfg.SignalingURL, self, displayName, cfg.SignalingToken)
-	if err != nil {
-		return nil, err
-	}
+	ctx, cancel := context.WithTimeout(ctx, firstConnectWait)
+	defer cancel()
+	client := signaling.Open(ctx, cfg.SignalingURL, self, displayName, cfg.SignalingToken)
 	rtcCfg := webrtc.Configuration{}
 	for _, s := range cfg.STUNServers {
 		rtcCfg.ICEServers = append(rtcCfg.ICEServers, webrtc.ICEServer{URLs: []string{s}})
@@ -91,6 +98,8 @@ func NewNode(ctx context.Context, self *identity.Identity, displayName string, c
 		self:        self,
 		displayName: displayName,
 		client:      client,
+		inviteURL:   cfg.inviteURL,
+		sharedToken: cfg.SignalingToken,
 		rtcCfg:      rtcCfg,
 		sessions:    make(map[identity.NodeID]*peer.Session),
 	}
@@ -99,8 +108,20 @@ func NewNode(ctx context.Context, self *identity.Identity, displayName string, c
 	n.party.onAudience = func() { n.hub.publish(Event{Type: "audience"}) }
 	n.party.onPartyEnded = func() { n.hub.publish(Event{Type: "party-ended"}) }
 	client.SetOnPresenceChange(func() { n.hub.publish(Event{Type: "presence"}) })
+	client.SetOnRemoved(n.dropPeer)
 	go n.routeRelays()
 	return n, nil
+}
+
+// dropPeer ends our direct connection to a Node that was removed from the group. It
+// can't come back: a new connection needs the signaling server.
+func (n *Node) dropPeer(node identity.NodeID) {
+	n.mu.Lock()
+	s := n.sessions[node]
+	n.mu.Unlock()
+	if s != nil {
+		_ = s.Close()
+	}
 }
 
 func (n *Node) routeRelays() {
@@ -392,6 +413,13 @@ func (n *Node) SetCatalog(svc *catalog.Service) {
 	n.mu.Unlock()
 	svc.SetPartyProvider(n.party)
 	n.party.setAllowed(svc.Allowed)
+}
+
+// SetIndexer lets the UI see and hurry what is still being indexed.
+func (n *Node) SetIndexer(sc *library.Scanner) {
+	n.mu.Lock()
+	n.indexer = sc
+	n.mu.Unlock()
 }
 
 // SetMedia installs the streaming handler on existing and future sessions.

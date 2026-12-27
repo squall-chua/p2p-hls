@@ -3,6 +3,7 @@ package bridge_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,28 +14,48 @@ import (
 
 // fakeControl implements bridge.Control for handler tests.
 type fakeControl struct {
-	self     bridge.SelfView
-	presence []bridge.PeerView
-	library  []bridge.TitleView
-	catalog  []bridge.TitleView
-	catErr   error
-	parties  []bridge.LivePartyView
-	partyErr error
-	pending  []bridge.RequestView
-	approved []string
-	rejected []string
-	revoked  []string
-	reqMsg   string
-	started  string
-	joined   [2]string
-	left     bool
-	ended    string
-	current  bridge.CurrentPartyView
+	self      bridge.SelfView
+	presence  []bridge.PeerView
+	library   []bridge.TitleView
+	catalog   []bridge.TitleView
+	catErr    error
+	parties   []bridge.LivePartyView
+	partyErr  error
+	pending   []bridge.RequestView
+	approved  []string
+	rejected  []string
+	revoked   []string
+	removed   []string
+	cancelled bool
+	reqMsg    string
+	started   string
+	joined    [2]string
+	left      bool
+	ended     string
+	current   bridge.CurrentPartyView
 }
 
-func (f *fakeControl) Self() bridge.SelfView                { return f.self }
+func (f *fakeControl) Self() bridge.SelfView     { return f.self }
+func (f *fakeControl) Status() bridge.StatusView { return bridge.StatusView{Error: "down"} }
+func (f *fakeControl) Invite(context.Context) (bridge.InviteView, error) {
+	return bridge.InviteView{Link: "https://x/join#t", Code: "t"}, nil
+}
+func (f *fakeControl) CancelInvites(context.Context) error { f.cancelled = true; return nil }
+func (f *fakeControl) Members(context.Context) (bridge.MembersView, error) {
+	return bridge.MembersView{PendingInvites: 2}, nil
+}
+func (f *fakeControl) RemoveMember(_ context.Context, id string) error {
+	f.removed = append(f.removed, id)
+	return nil
+}
 func (f *fakeControl) Presence() []bridge.PeerView          { return f.presence }
 func (f *fakeControl) Library() ([]bridge.TitleView, error) { return f.library, nil }
+func (f *fakeControl) PrepareTitle(_ context.Context, id string) (string, error) {
+	if id == "broken" {
+		return "", errors.New("couldn't be read")
+	}
+	return "cid of " + id, nil
+}
 func (f *fakeControl) Catalog(_ context.Context, _ string) ([]bridge.TitleView, error) {
 	return f.catalog, f.catErr
 }
