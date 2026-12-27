@@ -13,3 +13,4 @@ internal/bridge/dist/*
 !internal/bridge/dist/.gitkeep
 host/
 viewer/
+deploy/.env

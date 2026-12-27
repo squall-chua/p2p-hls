@@ -1,0 +1,19 @@
+# Alternative to compose.yml: run the binary directly behind your own TLS proxy.
+# Put SIGNAL_TOKEN=... in /etc/signal-server.env (chmod 600).
+[Unit]
+Description=p2p-hls signaling server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/signal-server -addr 127.0.0.1:8080
+EnvironmentFile=/etc/signal-server.env
+DynamicUser=yes
+Restart=always
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
