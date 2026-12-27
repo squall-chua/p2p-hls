@@ -1,8 +1,10 @@
 package signalserver_test
 
 import (
+	"crypto/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +49,9 @@ func dialAndRegister(t *testing.T, wsURL string, id *identity.Identity, name str
 
 func newServer(t *testing.T) string {
 	t.Helper()
+	if base := os.Getenv("SIGNALING_WORKER_URL"); base != "" { // see make worker-test
+		return base + "/ws?room=" + rand.Text()
+	}
 	srv := httptest.NewServer(http.HandlerFunc(signalserver.New().HandleWS))
 	t.Cleanup(srv.Close)
 	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
@@ -153,6 +158,9 @@ func TestTokenRequiredWhenSet(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(s.HandleWS))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	if base := os.Getenv("SIGNALING_WORKER_URL"); base != "" {
+		wsURL = base + "/ws"
+	}
 	for tok, want := range map[string]int{"": 401, "wrong": 401, "s3cret": 101} {
 		conn, resp, _ := websocket.DefaultDialer.Dial(wsURL, http.Header{"Authorization": {"Bearer " + tok}})
 		require.Equal(t, want, resp.StatusCode, "token %q", tok)
@@ -168,6 +176,9 @@ func TestMaxClientsCountsUnregisteredConnections(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(s.HandleWS))
 	defer srv.Close()
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	if base := os.Getenv("SIGNALING_WORKER_URL"); base != "" {
+		wsURL = base + "/ws?room=max1-" + rand.Text()
+	}
 	first, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
 	require.NoError(t, err)
 	_, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -209,4 +220,28 @@ func TestOversizeMessageAndFloodAreDisconnected(t *testing.T) {
 		}
 	}
 	requireDropped(t, flood)
+}
+
+// A valid signature from your own key must not let you register as someone else.
+func TestRegisterRejectsAnotherNodesID(t *testing.T) {
+	conn, _, err := websocket.DefaultDialer.Dial(newServer(t), nil)
+	require.NoError(t, err)
+	defer conn.Close()
+	_, raw, err := conn.ReadMessage()
+	require.NoError(t, err)
+	_, env, err := signaling.Unmarshal(raw)
+	require.NoError(t, err)
+	mallory, _ := identity.Generate()
+	victim, _ := identity.Generate()
+	reg, _ := signaling.Marshal(signaling.Register{
+		NodeID:    string(victim.NodeID()),
+		PublicKey: mallory.PublicKey(),
+		Signature: mallory.Sign(identity.DomainRegister, env.(*signaling.Challenge).Nonce),
+	})
+	require.NoError(t, conn.WriteMessage(websocket.TextMessage, reg))
+	_, raw, err = conn.ReadMessage()
+	require.NoError(t, err)
+	typ, _, err := signaling.Unmarshal(raw)
+	require.NoError(t, err)
+	require.Equal(t, signaling.TypeError, typ)
 }

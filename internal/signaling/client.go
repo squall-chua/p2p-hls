@@ -19,8 +19,13 @@ import (
 // reconnect, or the two would evict each other forever.
 const CloseSuperseded = 4001
 
-// PingInterval is how often the server pings; either side gives up on a
-// connection that has been silent for ReadTimeout.
+// Ping is what a client sends every PingInterval so that servers unable to send
+// WebSocket pings can tell it is alive. The Cloudflare one (worker/) answers these
+// exact bytes without waking up; the Go one ignores them and pings by itself.
+const Ping = `{"type":"ping"}`
+
+// PingInterval is how often each side pings; either gives up on a connection that
+// has been silent for ReadTimeout.
 const (
 	PingInterval = 25 * time.Second
 	ReadTimeout  = 60 * time.Second
@@ -30,6 +35,8 @@ const (
 	maxServerMessage = 8 << 20 // the presence snapshot is the largest message
 	maxBackoff       = 30 * time.Second
 )
+
+var clientPingInterval = PingInterval // shortened in tests
 
 // ErrOffline is returned while the signaling connection is down.
 var ErrOffline = errors.New("signaling: not connected")
@@ -220,6 +227,9 @@ func (c *Client) readLoop(conn *websocket.Conn) error {
 		_ = conn.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(writeTimeout))
 		return nil // a failed pong surfaces as a read error soon enough
 	})
+	stop := make(chan struct{})
+	defer close(stop)
+	go c.pingLoop(conn, stop)
 	for {
 		_, raw, err := conn.ReadMessage()
 		if err != nil {
@@ -252,6 +262,28 @@ func (c *Client) readLoop(conn *websocket.Conn) error {
 	}
 }
 
+func (c *Client) pingLoop(conn *websocket.Conn, stop <-chan struct{}) {
+	t := time.NewTicker(clientPingInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			if c.write(conn, []byte(Ping)) != nil {
+				return // the read loop notices the broken connection
+			}
+		}
+	}
+}
+
+func (c *Client) write(conn *websocket.Conn, b []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
+	return conn.WriteMessage(websocket.TextMessage, b)
+}
+
 // Peers returns a snapshot of currently-online Nodes (empty while disconnected).
 func (c *Client) Peers() []PeerInfo {
 	c.mu.RLock()
@@ -278,10 +310,7 @@ func (c *Client) SendRelay(to identity.NodeID, payload []byte) error {
 	if conn == nil {
 		return ErrOffline
 	}
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
-	_ = conn.SetWriteDeadline(time.Now().Add(writeTimeout))
-	return conn.WriteMessage(websocket.TextMessage, b)
+	return c.write(conn, b)
 }
 
 // Close shuts the connection for good. Safe to call multiple times.

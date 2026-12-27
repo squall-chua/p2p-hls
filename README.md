@@ -95,6 +95,7 @@ internal/
   buildcheck/       # build-time assertions
 proto/peer/v1/      # protobuf wire types for the peer protocol
 webui/              # Nuxt 4 single-page app (the browser UI) + Vitest + Playwright
+worker/             # signaling server for Cloudflare (Worker + Durable Object, TypeScript)
 deploy/             # signaling server: Docker Compose (Caddy + optional TURN), systemd unit
 docs/
   adr/              # Architecture Decision Records (0001–0007)
@@ -282,8 +283,41 @@ credential = "..."
 
 ## Deploying the signaling server
 
-Only the signaling server needs hosting; each User runs their own Node. You need a machine with
-a public IP and a domain name pointing at it.
+Only the signaling server needs hosting; each User runs their own Node. Either let Cloudflare run
+it, or host it yourself. Both speak the same protocol and pass the same tests.
+
+### On Cloudflare
+
+[`worker/`](worker) is the signaling server as a Cloudflare Worker with one Durable Object. It
+needs no server or domain name, and a small group should fit the free plan. You need a Cloudflare account and
+Node.js 22.19+.
+
+```bash
+cd worker
+npm ci
+npx wrangler login
+openssl rand -hex 24                          # your group's access token; keep a copy
+npx wrangler secret put SIGNALING_TOKEN       # paste it; answer yes to creating the Worker
+npx wrangler deploy                           # prints https://p2p-hls-signaling.<you>.workers.dev
+```
+
+If the deploy fails with code 10063, the account has no `workers.dev` subdomain yet: open *Workers*
+in the Cloudflare dashboard once to create it, then deploy again.
+
+Each User then sets, in their `config.toml`:
+
+```toml
+signaling_url   = "wss://p2p-hls-signaling.<you>.workers.dev/ws"
+signaling_token = "<the token>"
+```
+
+Anyone with the token can register and see who is online. To lock someone out, set a new
+`SIGNALING_TOKEN` and give it to everyone else. There is no TURN relay, so a few pairs of Users
+behind strict networks may be unable to connect to each other.
+
+### On your own server
+
+You need a machine with a public IP and a domain name pointing at it.
 
 ```bash
 cd deploy
