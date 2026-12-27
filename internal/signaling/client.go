@@ -54,7 +54,7 @@ func Dial(ctx context.Context, url string, id *identity.Identity, displayName st
 		NodeID:      string(id.NodeID()),
 		PublicKey:   id.PublicKey(),
 		DisplayName: displayName,
-		Signature:   id.Sign(ch.Nonce),
+		Signature:   id.Sign(identity.DomainRegister, ch.Nonce),
 	})
 	if err := conn.WriteMessage(websocket.TextMessage, reg); err != nil {
 		conn.Close()

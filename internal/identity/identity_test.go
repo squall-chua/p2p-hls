@@ -20,13 +20,14 @@ func TestSignVerifyRoundTrip(t *testing.T) {
 	id, err := identity.Generate()
 	require.NoError(t, err)
 	msg := []byte("hello watch party")
-	sig := id.Sign(msg)
-	require.True(t, identity.Verify(id.PublicKey(), msg, sig))
-	require.False(t, identity.Verify(id.PublicKey(), []byte("tampered"), sig))
+	sig := id.Sign(identity.DomainSignal, msg)
+	require.True(t, identity.Verify(id.PublicKey(), identity.DomainSignal, msg, sig))
+	require.False(t, identity.Verify(id.PublicKey(), identity.DomainSignal, []byte("tampered"), sig))
+	require.False(t, identity.Verify(id.PublicKey(), identity.DomainRegister, msg, sig), "signature must not cross domains")
 
 	other, err := identity.Generate()
 	require.NoError(t, err)
-	require.False(t, identity.Verify(other.PublicKey(), msg, sig))
+	require.False(t, identity.Verify(other.PublicKey(), identity.DomainSignal, msg, sig))
 }
 
 func TestLoadOrCreatePersistsIdentity(t *testing.T) {

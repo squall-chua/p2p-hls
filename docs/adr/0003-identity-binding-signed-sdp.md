@@ -15,3 +15,7 @@ A Node proves its Ed25519 identity to a Peer by **signing its SDP — including 
 **Consequences:**
 - Requires extracting and verifying the remote DTLS certificate fingerprint from Pion.
 - Signaling messages carry `{nodeId, pubkey, signature}` alongside the relayed SDP/ICE.
+
+## Amendment: domain-separated signatures
+
+The same Ed25519 key also answers the signaling server's login challenge. Signing that challenge raw let a malicious server send an SDP *as* the challenge and receive a valid SDP signature, which is exactly the MITM this ADR rules out. Every signature therefore covers a domain prefix (`p2p-hls/register/v1` or `p2p-hls/signal/v2`), and an SDP signature also covers the recipient's Node ID and a timestamp (accepted within 5 minutes). Any new use of the key must get its own domain.

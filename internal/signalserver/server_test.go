@@ -32,7 +32,7 @@ func dialAndRegister(t *testing.T, wsURL string, id *identity.Identity, name str
 		NodeID:      string(id.NodeID()),
 		PublicKey:   id.PublicKey(),
 		DisplayName: name,
-		Signature:   id.Sign(ch.Nonce),
+		Signature:   id.Sign(identity.DomainRegister, ch.Nonce),
 	})
 	require.NoError(t, err)
 	require.NoError(t, conn.WriteMessage(websocket.TextMessage, reg))

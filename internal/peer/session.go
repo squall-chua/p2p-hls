@@ -119,7 +119,7 @@ func (s *Session) HandleSignal(sig SignedSignal) error {
 	if sig.From != string(s.remote) {
 		return fmt.Errorf("peer: signal from unexpected node %s", sig.From)
 	}
-	desc, err := VerifySignal(sig)
+	desc, err := VerifySignal(s.self.NodeID(), sig)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (s *Session) setLocalAndSend(ctx context.Context, desc webrtc.SessionDescri
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	signed, err := SignSignal(s.self, *s.pc.LocalDescription())
+	signed, err := SignSignal(s.self, s.remote, *s.pc.LocalDescription())
 	if err != nil {
 		return err
 	}

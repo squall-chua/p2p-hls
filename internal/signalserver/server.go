@@ -127,7 +127,7 @@ func validRegister(reg *signaling.Register, nonce []byte) bool {
 	if identity.NodeIDFromPublicKey(pub) != identity.NodeID(reg.NodeID) {
 		return false
 	}
-	return identity.Verify(pub, nonce, reg.Signature)
+	return identity.Verify(pub, identity.DomainRegister, nonce, reg.Signature)
 }
 
 func (s *Server) add(c *client) []signaling.PeerInfo {
