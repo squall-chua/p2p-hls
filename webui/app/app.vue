@@ -1,6 +1,13 @@
+<script setup lang="ts">
+import { useBridge } from '~/composables/useBridge'
+
+const { needsSetup } = useBridge()
+</script>
+
 <template>
   <UApp>
-    <NuxtLayout>
+    <SetupScreen v-if="needsSetup" />
+    <NuxtLayout v-else>
       <NuxtPage />
     </NuxtLayout>
   </UApp>

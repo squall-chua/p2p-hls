@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { useBridge } from '~/composables/useBridge'
+import { useGroup } from '~/composables/useGroup'
 import { applyLiveParties } from '~/lib/liveParties'
+import { shortId } from '~/lib/people'
 
 interface TitleView {
   contentId: string
@@ -18,7 +20,14 @@ const toast = useToast()
 const id = route.params.id as string
 
 const titles = ref<TitleView[]>([])
+const { peers, nameOf } = useGroup()
+// Keep the name on screen if they go offline while we are here.
+const name = ref(nameOf(id))
+watch(peers, () => { name.value = nameOf(id) || name.value })
+const who = computed(() => name.value || 'them')
+const online = computed(() => peers.value.some((p) => p.nodeId === id))
 const denied = ref(false)
+const failed = ref(false)
 const requested = ref(false)
 const message = ref('')
 const loading = ref(true)
@@ -27,12 +36,13 @@ const joining = ref<string>('')
 
 async function load() {
   loading.value = true
+  failed.value = false
   try {
     titles.value = await bridge.catalog(id)
     denied.value = false
   } catch (e: any) {
     if (e?.status === 403) denied.value = true
-    else toast.add({ title: 'Failed to load catalog', icon: 'i-lucide-triangle-alert', color: 'error' })
+    else failed.value = true
   } finally {
     loading.value = false
   }
@@ -70,7 +80,7 @@ let polling = false
 // party the host starts (or ends) flips the "Join" button without a manual reload.
 // Lightweight: viewer count only, no thumbnails (unlike a full catalog refetch).
 async function pollLiveParties() {
-  if (polling || denied.value) return
+  if (polling || denied.value || failed.value) return
   polling = true
   try {
     titles.value = applyLiveParties(titles.value, await bridge.liveParties(id))
@@ -84,143 +94,78 @@ function stopPolling() {
 
 onMounted(async () => {
   await load()
-  if (!denied.value) {
-    pollTimer = setInterval(() => { if (!document.hidden) pollLiveParties() }, 5000)
-  }
+  pollTimer = setInterval(() => { if (!document.hidden) pollLiveParties() }, 5000)
 })
 onBeforeUnmount(stopPolling)
 </script>
 
 <template>
-  <div class="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
-    <!-- header -->
-    <div class="mb-6 flex items-center gap-3">
-      <UButton
-        to="/"
-        icon="i-lucide-arrow-left"
-        color="neutral"
-        variant="ghost"
-        size="sm"
-        aria-label="Back to dashboard"
-        class="lg:hidden"
-      />
-      <div class="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary ring-1 ring-primary/15">
-        <UIcon name="i-lucide-folder-open" class="size-5" />
-      </div>
+  <div>
+    <header class="mb-8 flex items-center gap-6">
+      <Seat :name="name" :lit="online" class="ml-1" />
       <div class="min-w-0">
-        <h1 class="text-xl font-semibold tracking-tight text-highlighted sm:text-2xl">
-          Peer library
-        </h1>
-        <p class="truncate font-mono text-xs text-muted">{{ id }}</p>
+        <h1 class="truncate text-3xl font-bold text-highlighted">{{ name || 'Unnamed' }}</h1>
+        <p class="mt-1 flex flex-wrap gap-x-3 text-muted">
+          <span>{{ online ? 'Online' : 'Offline' }}</span>
+          <span :title="id">ID {{ shortId(id) }}</span>
+        </p>
+      </div>
+    </header>
+
+    <div v-if="loading" role="status" aria-label="Loading" class="grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      <div v-for="n in 4" :key="n">
+        <USkeleton class="aspect-video w-full rounded-lg" />
+        <USkeleton class="mt-3 h-5 w-3/4" />
       </div>
     </div>
 
-    <!-- loading skeleton -->
-    <div
-      v-if="loading"
-      class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4"
+    <div v-else-if="failed" class="rounded-lg bg-muted px-6 py-8">
+      <p class="text-lg font-medium text-highlighted">Couldn't connect to {{ who }}</p>
+      <p class="mt-1 max-w-prose text-muted">
+        They may have just gone offline. If it keeps happening while they're here, one of your networks is blocking direct
+        connections; try another network, such as home Wi-Fi instead of mobile data.
+      </p>
+      <UButton label="Try again" class="mt-6" @click="load" />
+    </div>
+
+    <div v-else-if="denied" class="max-w-lg rounded-lg bg-muted px-6 py-8">
+      <template v-if="requested">
+        <h2 class="text-xl font-bold text-highlighted">You've asked {{ who }}</h2>
+        <p class="mt-1 text-muted">Their videos appear here once they allow it.</p>
+        <UButton label="Check again" color="neutral" variant="outline" class="mt-6" @click="load" />
+      </template>
+      <form v-else class="flex flex-col gap-4" @submit.prevent="request">
+        <div>
+          <h2 class="text-xl font-bold text-highlighted">Ask to see {{ who === 'them' ? 'their' : `${who}'s` }} videos</h2>
+          <p class="mt-1 text-muted">They decide who can watch. You only need to ask once.</p>
+        </div>
+        <UFormField label="Message" name="message" hint="Optional">
+          <UInput v-model="message" size="lg" class="w-full" />
+        </UFormField>
+        <UButton type="submit" label="Ask for access" size="lg" class="self-start" :loading="requesting" />
+      </form>
+    </div>
+
+    <LibraryBrowser
+      v-else
+      :titles="titles"
+      base-label="All folders"
+      :thumbnail-for="(t) => bridge.thumbURL(id, t.contentId)"
+      :link-for="(t) => `/watch/${id}/${t.contentId}`"
     >
-      <div
-        v-for="n in 4"
-        :key="n"
-        class="overflow-hidden rounded-2xl border border-default bg-elevated"
-      >
-        <USkeleton class="aspect-video w-full rounded-none" />
-        <div class="space-y-3 p-3.5">
-          <USkeleton class="h-4 w-3/4" />
-          <div class="flex gap-2">
-            <USkeleton class="h-8 flex-1" />
-            <USkeleton class="h-8 flex-1" />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- restricted -->
-    <div v-else-if="denied" class="mx-auto max-w-md">
-      <div class="overflow-hidden rounded-2xl border border-default bg-elevated p-6 sm:p-8">
-        <!-- pending approval (after a request has been sent) -->
-        <div v-if="requested" class="flex flex-col items-center gap-4 text-center">
-          <div class="flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary ring-1 ring-primary/20">
-            <UIcon name="i-lucide-clock" class="size-6" />
-          </div>
-          <div class="space-y-1">
-            <p class="font-semibold text-highlighted">Request pending approval</p>
-            <p class="text-sm text-muted">
-              Waiting for this peer to approve your request. You'll get access to their library once they do.
-            </p>
-          </div>
-        </div>
-
-        <!-- request form -->
-        <div v-else class="flex flex-col items-center gap-4 text-center">
-          <div class="flex size-14 items-center justify-center rounded-full bg-warning/10 text-warning ring-1 ring-warning/20">
-            <UIcon name="i-lucide-lock" class="size-6" />
-          </div>
-          <div class="space-y-1">
-            <p class="font-semibold text-highlighted">This library is restricted</p>
-            <p class="text-sm text-muted">
-              Send a request to ask this peer for access to their library.
-            </p>
-          </div>
-          <div class="flex w-full flex-col gap-3">
-            <UInput
-              v-model="message"
-              placeholder="Add a message (optional)"
-              icon="i-lucide-message-square"
-              size="lg"
-            />
-            <UButton
-              label="Request access"
-              icon="i-lucide-send"
-              color="primary"
-              size="lg"
-              block
-              :loading="requesting"
-              @click="request"
-            />
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- catalog -->
-    <template v-else>
-      <LibraryBrowser :titles="titles" base-label="Catalog" :thumbnail-for="t => bridge.thumbURL(id, t.contentId)">
-        <template #actions="{ title: t }">
-          <UButton
-            :to="`/watch/${id}/${t.contentId}`"
-            label="Watch"
-            icon="i-lucide-play"
-            color="neutral"
-            variant="soft"
-            size="sm"
-            class="flex-1 justify-center"
-          />
-          <UButton
-            v-if="t.partyLive"
-            label="Join"
-            icon="i-lucide-users"
-            color="primary"
-            variant="solid"
-            size="sm"
-            class="flex-1 justify-center"
-            :loading="joining === t.contentId"
-            @click="join(t.contentId)"
-          />
-        </template>
-        <template #empty>
-          <div class="flex flex-col items-center gap-3 rounded-2xl border border-dashed border-default px-6 py-14 text-center">
-            <div class="flex size-11 items-center justify-center rounded-full bg-muted text-dimmed">
-              <UIcon name="i-lucide-folder-open" class="size-5" />
-            </div>
-            <div class="space-y-1">
-              <p class="font-medium text-highlighted">No titles shared</p>
-              <p class="text-sm text-muted">This peer hasn't shared anything you can watch yet.</p>
-            </div>
-          </div>
-        </template>
-      </LibraryBrowser>
-    </template>
+      <template #actions="{ title: t }">
+        <UButton
+          v-if="t.partyLive"
+          label="Join"
+          size="sm"
+          :aria-label="`Join party: ${t.displayTitle}`"
+          :loading="joining === t.contentId"
+          @click="join(t.contentId)"
+        />
+      </template>
+      <template #empty>
+        <p class="rounded-lg bg-muted px-6 py-8 text-muted">{{ name || 'This person' }} hasn't added any videos yet.</p>
+      </template>
+    </LibraryBrowser>
   </div>
 </template>
