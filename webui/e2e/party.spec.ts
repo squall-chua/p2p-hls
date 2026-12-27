@@ -123,6 +123,8 @@ test('viewer joins the party and syncs cross-node', async ({ browser }) => {
   await expect(box).toHaveCount(0)
   await expect(hostPage.locator('.danmaku-item')).toContainText('hello there', { timeout: 5000 })
 
+  await hostPage.mouse.move(310, 310) // the messages are lower while the buttons show
+  await hostPage.waitForTimeout(300)
   const row = await hostPage.getByRole('button', { name: 'End party' }).boundingBox()
   const comment = await hostPage.locator('.danmaku-item').boundingBox()
   const gap = comment!.y - (row!.y + row!.height)
@@ -167,6 +169,20 @@ test('viewer joins the party and syncs cross-node', async ({ browser }) => {
   await box.fill('')
   await expect(box).toHaveCount(0, { timeout: 8000 }) // unused, though the mouse is over the video
   await expect(viewerPage.getByText(/Synced/).locator('xpath=ancestor::div[contains(@class,"transition-opacity")]')).toHaveCSS('opacity', '0')
+
+  // With the buttons gone, the messages use their space, and Enter doesn't bring them back.
+  const buttons = viewerPage.getByRole('button', { name: 'Leave' }).locator('xpath=ancestor::div[contains(@class,"transition-opacity")]')
+  const messages = viewerPage.locator('video + div')
+  await expect(messages).toHaveCSS('top', '12px')
+  await viewerPage.keyboard.press('Enter')
+  await expect(box).toBeFocused()
+  await expect(buttons).toHaveCSS('opacity', '0')
+  await box.press('Enter') // nothing written: never mind
+  await expect(box).toHaveCount(0)
+  await viewerPage.waitForTimeout(300)
+  await expect(buttons).toHaveCSS('opacity', '0')
+  await viewerPage.mouse.move(400, 300)
+  await expect(messages).toHaveCSS('top', '48px')
 })
 
 // The player loads the master playlist, so the sidecar subtitle must show up as a

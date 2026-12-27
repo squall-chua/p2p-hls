@@ -39,8 +39,8 @@ defineExpose({ add })
 </script>
 
 <template>
-  <!-- starts below the row of buttons, which would cover the first lane -->
-  <div class="pointer-events-none absolute inset-x-0 bottom-0 top-12 z-10 overflow-hidden">
+  <!-- the page sets the top: below the row of buttons while they show -->
+  <div class="pointer-events-none absolute inset-x-0 bottom-0 z-10 overflow-hidden transition-[top] duration-200">
     <span
       v-for="f in flying"
       :key="f.id"

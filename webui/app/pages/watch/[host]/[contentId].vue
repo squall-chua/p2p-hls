@@ -108,7 +108,7 @@ function togglePlay() {
 const onFullChange = () => { isFull.value = !!document.fullscreenElement }
 
 function onKey(e: KeyboardEvent) {
-  wake()
+  if (e.key !== 'Enter' && e.target !== danmakuInput.value) wake() // writing a message needs no buttons
   const onControl = (e.target as HTMLElement).closest?.('a, button, input')
   if (e.key === 'f' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && !onControl) toggleFull()
   if (e.key === ' ' && !e.repeat && !onControl) togglePlay()
@@ -185,7 +185,7 @@ function onDanmakuKeydown(e: KeyboardEvent) {
 
 function sendDanmaku() {
   const text = draft.value.trim()
-  if (!text) return
+  if (!text) { closeChat(); return }
   const now = performance.now()
   if (now - lastSent < 1000) return // client cooldown ~1/s (>= host bucket refill)
   if (!handle?.sendDanmaku(text)) {
@@ -262,7 +262,7 @@ async function end() {
           class="h-full w-full bg-black object-contain"
         />
 
-        <DanmakuOverlay ref="overlay" />
+        <DanmakuOverlay ref="overlay" :class="awake ? 'top-12' : 'top-3'" />
 
         <!-- viewer-only ambient progress bar pinned to the player's bottom edge;
              always visible for at-a-glance progress -->
