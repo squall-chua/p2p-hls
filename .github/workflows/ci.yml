@@ -103,3 +103,9 @@ jobs:
           cd webui
           npx playwright install --with-deps chromium
           npx playwright test
+      - name: keep the recordings of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-results
+          path: webui/test-results
