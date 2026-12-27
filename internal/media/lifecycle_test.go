@@ -3,9 +3,11 @@ package media_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -171,10 +173,21 @@ func TestRealFFmpegTenBitSourceWithSubtitles(t *testing.T) {
 	out, err := exec.Command("ffprobe", "-v", "error", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", filepath.Join(cache, id, "seg00000.ts")).Output()
 	require.NoError(t, err)
 	require.Contains(t, string(out), "h264,yuv420p\n")
+	// The picture starts at 0 in the source; where that is in the Segments is what the
+	// subtitles have to say they count from (in 1/90000 s), or they show early or late.
+	out, err = exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=start_pts", "-of", "csv=p=0", filepath.Join(cache, id, "seg00000.ts")).Output()
+	require.NoError(t, err)
+	first, _, _ := strings.Cut(string(out), "\n")
+	start, err := strconv.Atoi(first)
+	require.NoError(t, err)
 	for _, name := range []string{"sub_0.vtt", "sub_1.vtt"} {
 		vtt, _, err := e.File(ctx, id, name)
 		require.NoError(t, err)
 		require.Contains(t, string(vtt), "hello subtitle")
+		var from int
+		_, err = fmt.Sscanf(string(vtt), "WEBVTT\nX-TIMESTAMP-MAP=MPEGTS:%d,LOCAL:00:00:00.000\n\n", &from)
+		require.NoError(t, err)
+		require.InDelta(t, start, from, 90*20, "within 20ms")
 	}
 	thumb, err := e.Thumbnail(ctx, id)
 	require.NoError(t, err)

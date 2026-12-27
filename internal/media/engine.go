@@ -25,7 +25,7 @@ const (
 	evictInterval   = 10 * time.Minute
 	evictIdleGrace  = 30 * time.Minute // never evict what someone may still be watching
 	completeMarker  = ".complete"      // written once a rendition finished successfully
-	renditionFormat = "1"              // marker contents; bump when FFmpegArgs output changes
+	renditionFormat = "2"              // marker contents; bump when FFmpegArgs output changes
 )
 
 var (

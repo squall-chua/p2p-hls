@@ -182,6 +182,11 @@ test('remote viewer gets the poster and the subtitle track', async ({ browser })
     const t = [...v.textTracks].find((t) => t.language === 'eng')
     return [...(t?.cues ?? [])].map((c) => (c as VTTCue).text)
   })).toContain('hello subtitle')
+  // In step with the picture: counted from the first frame, which isn't quite at 0.
+  await expect.poll(() => page.locator('video').evaluate((v: HTMLVideoElement) => v.readyState)).toBeGreaterThanOrEqual(2)
+  const shown = await page.locator('video').evaluate((v: HTMLVideoElement) =>
+    [...[...v.textTracks].find((t) => t.language === 'eng')!.cues!].find((c) => (c as VTTCue).text === 'five seconds in')!.startTime - v.buffered.start(0))
+  expect(Math.abs(shown - 5)).toBeLessThan(0.05)
 })
 
 // Without a party there is no host to press play, so you have the controls yourself.

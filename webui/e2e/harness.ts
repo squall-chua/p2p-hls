@@ -115,7 +115,7 @@ export async function startCluster(): Promise<Cluster> {
   }
 
   await generateClip(sampleDir)
-  writeFileSync(path.join(sampleDir, 'clip.eng.srt'), '1\n00:00:00,000 --> 00:00:30,000\nhello subtitle\n')
+  writeFileSync(path.join(sampleDir, 'clip.eng.srt'), '1\n00:00:00,000 --> 00:00:30,000\nhello subtitle\n\n2\n00:00:05,000 --> 00:00:06,000\nfive seconds in\n')
 
   writeFileSync(path.join(hostCfg, 'config.toml'),
     `signaling_url = "${SIGNALING_URL}"\n`

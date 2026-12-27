@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/squall-chua/p2p-hls/internal/library"
@@ -27,6 +28,14 @@ func audioCopyable(codec string) bool {
 	c := strings.ToLower(codec)
 	return c == "aac" || c == "mp3"
 }
+
+// ffmpeg starts MPEG-TS at 1.4s, and later still if the first frames are out of order,
+// unless there is room for those before it. With a second of room, a moment in the
+// source is always exactly sourceStart later in the Segments. Subtitles need to know.
+const (
+	outputOffset = 1.0
+	sourceStart  = 1.4 + outputOffset
+)
 
 // FFmpegArgs builds the ffmpeg argument vector to produce an HLS rendition of
 // title into outDir, writing the media playlist at playlistPath. Per-stream:
@@ -63,6 +72,7 @@ func FFmpegArgs(title library.Title, outDir, playlistPath string) ([]string, err
 	}
 
 	args = append(args,
+		"-output_ts_offset", strconv.FormatFloat(outputOffset, 'f', -1, 64),
 		"-f", "hls",
 		"-hls_time", "4",
 		"-hls_playlist_type", "event",
