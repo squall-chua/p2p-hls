@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/squall-chua/p2p-hls/internal/library"
 	"github.com/stretchr/testify/require"
@@ -60,6 +61,7 @@ func TestIdenticalCopyTakesOverWhenOriginalIsDeleted(t *testing.T) {
 	root := t.TempDir()
 	a := write(t, filepath.Join(root, "a.mkv"), "same")
 	b := write(t, filepath.Join(root, "b.mkv"), "same")
+	require.NoError(t, os.Chtimes(b, time.Unix(1e9, 0), time.Unix(1e9, 0))) // newest first
 	store, err := library.OpenStore(filepath.Join(t.TempDir(), "i.db"))
 	require.NoError(t, err)
 	defer store.Close()

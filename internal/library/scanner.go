@@ -1,12 +1,14 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,9 @@ var eligibleExts = map[string]bool{
 	".avi": true, ".ts": true, ".mpg": true, ".mpeg": true, ".wmv": true, ".flv": true,
 }
 
+// IsVideo reports whether the Scanner would index a file with this name.
+func IsVideo(name string) bool { return eligibleExts[strings.ToLower(filepath.Ext(name))] }
+
 // Scanner indexes Shared folders into a Store.
 type Scanner struct {
 	store    *Store
@@ -29,18 +34,28 @@ type Scanner struct {
 	thumber  Thumbnailer
 	onChange func()
 
-	mu     sync.Mutex            // one scan at a time
-	hashed map[string]hashedFile // path -> last hash, so duplicate files aren't re-read every scan
+	mu sync.Mutex // one scan at a time
+
+	queueMu sync.Mutex
+	queue   []*job // files still to be read; the first is being read now
 }
 
-type hashedFile struct {
+// job is a file that has to be read before it can be watched.
+type job struct {
+	path          string
 	size, modUnix int64
-	contentID     string
+	done          chan struct{} // closed when it has been dealt with
+}
+
+// PendingFile is a video that was found but not yet read, so has no Content ID.
+type PendingFile struct {
+	Path         string
+	DisplayTitle string
 }
 
 // NewScanner constructs a Scanner over the given roots.
 func NewScanner(store *Store, prober Prober, roots []string) *Scanner {
-	return &Scanner{store: store, prober: prober, roots: roots, hashed: map[string]hashedFile{}}
+	return &Scanner{store: store, prober: prober, roots: roots}
 }
 
 // SetThumbnailer enables poster generation into cacheDir. Without it, the
@@ -118,19 +133,33 @@ func (sc *Scanner) ensureThumb(ctx context.Context, contentID, path string, dura
 		slog.Warn("thumbnail dir failed", "path", path, "err", err)
 		return
 	}
-	if err := sc.thumber.Thumbnail(ctx, path, out, durationMS); err != nil {
-		slog.Warn("thumbnail failed", "path", path, "err", err)
+	// Aside first: the Title is in the Library already, so someone may be looking.
+	tmp := filepath.Join(filepath.Dir(out), "new-thumb.jpg")
+	err := sc.thumber.Thumbnail(ctx, path, tmp, durationMS)
+	if err == nil {
+		err = os.Rename(tmp, out)
+	}
+	if err != nil {
+		os.Remove(tmp)
+		if ctx.Err() == nil {
+			slog.Warn("thumbnail failed", "path", path, "err", err)
+		}
 	}
 }
 
-// ScanOnce drops Titles that are gone, then walks every root and indexes new or
-// changed eligible files.
+// ScanOnce drops Titles that are gone, then finds and reads new or changed files.
+// Finding them takes moments, but reading them for their Content IDs and details takes
+// a few minutes for a large library on a hard disk. So all are listed as pending first,
+// then read one at a time, newest first unless Prepare asks for another. Thumbnails
+// come last: they take longest, and one that someone looks at is made on request.
 func (sc *Scanner) ScanOnce(ctx context.Context) error {
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	if err := sc.Prune(); err != nil {
 		return err
 	}
+	var found []*job
+	var titles []Title // to have a thumbnail
 	for _, root := range sc.roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
@@ -140,68 +169,178 @@ func (sc *Scanner) ScanOnce(ctx context.Context) error {
 				slog.Warn("can't scan", "path", path, "err", err)
 				return nil
 			}
-			if d.IsDir() {
+			if d.IsDir() || !IsVideo(path) {
 				return nil
 			}
-			if !eligibleExts[strings.ToLower(filepath.Ext(path))] {
+			info, err := d.Info()
+			if err != nil {
 				return nil
 			}
-			sc.indexFile(ctx, path, d)
+			j := &job{path: path, size: info.Size(), modUnix: info.ModTime().Unix(), done: make(chan struct{})}
+			if t, ok := sc.indexed(j); ok {
+				titles = append(titles, t)
+			} else {
+				found = append(found, j)
+			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
 	}
-	return nil
+	slices.SortStableFunc(found, func(a, b *job) int { return cmp.Compare(b.modUnix, a.modUnix) })
+
+	sc.setQueue(found)
+	defer sc.setQueue(nil)
+	for j := sc.next(); j != nil && ctx.Err() == nil; j = sc.next() {
+		if t, ok := sc.indexFile(ctx, j); ok {
+			titles = append(titles, t)
+		}
+		sc.finish(j)
+	}
+	for _, t := range titles {
+		if ctx.Err() == nil {
+			sc.ensureThumb(ctx, t.ContentID, t.Path, t.DurationMS, t.Height)
+		}
+	}
+	return ctx.Err()
 }
 
-func (sc *Scanner) indexFile(ctx context.Context, path string, d fs.DirEntry) {
-	info, err := d.Info()
-	if err != nil {
-		return
+func (sc *Scanner) setQueue(jobs []*job) {
+	sc.queueMu.Lock()
+	for _, j := range sc.queue {
+		close(j.done) // only if the scan was cut short
 	}
-	// mtime cache: skip re-indexing if an existing entry matches path+size+mtime,
-	// but still backfill a missing thumbnail for libraries indexed before this feature.
-	if existing, ok, _ := sc.store.GetByPath(path); ok &&
-		existing.Size == info.Size() && existing.ModUnix == info.ModTime().Unix() {
-		sc.ensureThumb(ctx, existing.ContentID, path, existing.DurationMS, existing.Height)
-		return
+	changed := len(sc.queue)+len(jobs) > 0
+	sc.queue = jobs
+	sc.queueMu.Unlock()
+	if changed {
+		sc.changed()
 	}
-	size, mod := info.Size(), info.ModTime().Unix()
-	seen, ok := sc.hashed[path]
-	if !ok || seen.size != size || seen.modUnix != mod {
-		contentID, err := HashFile(ctx, path)
+}
+
+func (sc *Scanner) next() *job {
+	sc.queueMu.Lock()
+	defer sc.queueMu.Unlock()
+	if len(sc.queue) == 0 {
+		return nil
+	}
+	return sc.queue[0]
+}
+
+func (sc *Scanner) finish(j *job) {
+	sc.queueMu.Lock()
+	sc.queue = sc.queue[1:]
+	close(j.done)
+	sc.queueMu.Unlock()
+	sc.changed()
+}
+
+// Pending lists the videos that were found but can't be watched yet.
+func (sc *Scanner) Pending() []PendingFile {
+	sc.queueMu.Lock()
+	defer sc.queueMu.Unlock()
+	out := make([]PendingFile, 0, len(sc.queue))
+	for _, j := range sc.queue {
+		out = append(out, PendingFile{Path: j.path, DisplayTitle: displayTitleFromPath(j.path)})
+	}
+	return out
+}
+
+// Prepare makes a pending video the next to be read, waits for that, and returns its
+// Content ID.
+func (sc *Scanner) Prepare(ctx context.Context, path string) (string, error) {
+	sc.queueMu.Lock()
+	i := slices.IndexFunc(sc.queue, func(j *job) bool { return j.path == path })
+	var j *job
+	if i >= 0 {
+		j = sc.queue[i]
+		if i > 1 { // the first is already being read
+			sc.queue = slices.Insert(slices.Delete(sc.queue, i, i+1), 1, j)
+		}
+	}
+	sc.queueMu.Unlock()
+	if j != nil {
+		select {
+		case <-j.done:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	if t, ok, err := sc.store.GetByPath(path); err != nil {
+		return "", err
+	} else if ok {
+		return t.ContentID, nil
+	}
+	if j != nil { // it may be a copy of a Title at another path
+		if t, ok := sc.indexed(j); ok {
+			return t.ContentID, nil
+		}
+	}
+	return "", errors.New("this video couldn't be read; the file may be damaged")
+}
+
+// indexed returns the Title that j's file is, if it is in the index already.
+// Identical files share one Title. It keeps the path it has while that file exists,
+// or every scan would flip it between the copies.
+func (sc *Scanner) indexed(j *job) (Title, bool) {
+	if t, ok, _ := sc.store.GetByPath(j.path); ok && t.Size == j.size && t.ModUnix == j.modUnix {
+		return t, true
+	}
+	if id := sc.store.hashOf(j.path, j.size, j.modUnix); id != "" {
+		if t, ok, _ := sc.store.Get(id); ok && t.Path != j.path && sc.rootOf(t.Path) != "" {
+			if _, err := os.Stat(t.Path); err == nil {
+				return t, true
+			}
+		}
+	}
+	return Title{}, false
+}
+
+// indexFile adds j's file to the index and returns its Title, unless it can't be read
+// or is a copy of another one.
+func (sc *Scanner) indexFile(ctx context.Context, j *job) (Title, bool) {
+	contentID := sc.store.hashOf(j.path, j.size, j.modUnix)
+	var probe Probe
+	var probeErr error
+	if contentID != "" {
+		if _, ok := sc.indexed(j); ok {
+			return Title{}, false
+		}
+		probe, probeErr = sc.prober.Probe(ctx, j.path)
+	} else {
+		// Together, which is faster than one after the other even on a hard disk.
+		var wg sync.WaitGroup
+		wg.Go(func() { probe, probeErr = sc.prober.Probe(ctx, j.path) })
+		var err error
+		contentID, err = ContentID(j.path)
+		wg.Wait()
 		if err != nil {
-			slog.Warn("hash failed", "path", path, "err", err)
-			return
+			slog.Warn("can't read a video", "path", j.path, "err", err)
+			return Title{}, false
 		}
-		seen = hashedFile{size, mod, contentID}
-		sc.hashed[path] = seen
-	}
-	contentID := seen.contentID
-	// Identical files share one Title. Keep the path it already has while that
-	// file exists, or every scan would flip it between the copies.
-	if t, ok, _ := sc.store.Get(contentID); ok && t.Path != path && sc.rootOf(t.Path) != "" {
-		if _, err := os.Stat(t.Path); err == nil {
-			return
+		if err := sc.store.saveHash(j.path, j.size, j.modUnix, contentID); err != nil {
+			slog.Warn("can't remember a Content ID", "path", j.path, "err", err)
+		}
+		if _, ok := sc.indexed(j); ok {
+			return Title{}, false
 		}
 	}
-	probe, err := sc.prober.Probe(ctx, path)
-	if err != nil {
-		slog.Warn("probe failed", "path", path, "err", err)
-		return
+	if probeErr != nil {
+		if ctx.Err() == nil {
+			slog.Warn("probe failed", "path", j.path, "err", probeErr)
+		}
+		return Title{}, false
 	}
-	title, err := BuildTitle(path, probe, contentID, FileInfo{Size: info.Size(), ModUnix: info.ModTime().Unix()})
+	title, err := BuildTitle(j.path, probe, contentID, FileInfo{Size: j.size, ModUnix: j.modUnix})
 	if err != nil {
-		return
+		return Title{}, false
 	}
 	if err := sc.store.Upsert(title); err != nil {
-		slog.Warn("index upsert failed", "path", path, "err", err)
-		return
+		slog.Warn("index upsert failed", "path", j.path, "err", err)
+		return Title{}, false
 	}
-	sc.changed()
-	sc.ensureThumb(ctx, title.ContentID, path, title.DurationMS, title.Height)
+	return title, true
 }
 
 // Watch scans once, then re-scans (debounced) whenever a root changes, until ctx

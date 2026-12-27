@@ -9,8 +9,10 @@ import (
 	"github.com/squall-chua/p2p-hls/internal/library"
 )
 
-// Download streams the original file from host to destPath, then verifies its
-// BLAKE3 hash equals the Content ID (rejecting and deleting on mismatch).
+// Download streams the original file from host to destPath, then verifies that it has
+// that Content ID (rejecting and deleting on mismatch). That catches a wrong or
+// incomplete file, but not damage between the samples a Content ID covers (ADR 0009);
+// send a full hash along before offering downloads in the UI.
 func (n *Node) Download(ctx context.Context, host identity.NodeID, contentID, destPath string) error {
 	sess, err := n.Dial(ctx, host)
 	if err != nil {
@@ -31,7 +33,7 @@ func (n *Node) Download(ctx context.Context, host identity.NodeID, contentID, de
 		return cerr
 	}
 
-	got, err := library.HashFile(ctx, tmp)
+	got, err := library.ContentID(tmp)
 	if err != nil {
 		os.Remove(tmp)
 		return err

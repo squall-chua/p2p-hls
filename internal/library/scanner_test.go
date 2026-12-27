@@ -98,6 +98,10 @@ func TestScanGeneratesThumbnailOncePerFile(t *testing.T) {
 	// Second scan: file unchanged AND thumb already present -> no regeneration.
 	require.NoError(t, sc.ScanOnce(context.Background()))
 	require.Equal(t, 1, thumb.calls, "thumbnail must not be regenerated when present")
+
+	require.NoError(t, os.Remove(library.ThumbPath(cache, all[0].ContentID)))
+	require.NoError(t, sc.ScanOnce(context.Background()))
+	require.Equal(t, 2, thumb.calls, "a deleted one comes back")
 }
 
 func TestWatchIndexesFilesAddedToSubfolders(t *testing.T) {

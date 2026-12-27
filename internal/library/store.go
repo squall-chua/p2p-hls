@@ -33,6 +33,12 @@ CREATE TABLE IF NOT EXISTS titles (
 	added_unix     INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_titles_path ON titles(path);
+CREATE TABLE IF NOT EXISTS hashes (
+	path       TEXT PRIMARY KEY,
+	size       INTEGER NOT NULL,
+	mod_unix   INTEGER NOT NULL,
+	content_id TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS approvals (
 	node_id TEXT PRIMARY KEY
 );
@@ -48,7 +54,22 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
+	if err := dropOldContentIDs(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade index: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// dropOldContentIDs empties an index from before ADR 0009. Its Content IDs were made
+// another way, so the same file would get two of them. The next scan fills it again.
+func dropOldContentIDs(db *sql.DB) error {
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version >= 1 {
+		return err
+	}
+	_, err := db.Exec(`BEGIN; DELETE FROM titles; DELETE FROM hashes; PRAGMA user_version = 1; COMMIT`)
+	return err
 }
 
 // Close closes the database.
@@ -84,6 +105,22 @@ func (s *Store) Upsert(t Title) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// hashOf returns the Content ID found when the file at path last looked like this, or
+// "". Unlike a Title it outlives unsharing the folder, and a second copy of a file has
+// one too, so neither means reading everything again.
+// ponytail: rows of deleted files are never removed; they are tiny. Sweep them if an
+// index ever grows noticeably.
+func (s *Store) hashOf(path string, size, modUnix int64) string {
+	var id string
+	_ = s.db.QueryRow(`SELECT content_id FROM hashes WHERE path = ? AND size = ? AND mod_unix = ?`, path, size, modUnix).Scan(&id)
+	return id
+}
+
+func (s *Store) saveHash(path string, size, modUnix int64, contentID string) error {
+	_, err := s.db.Exec(`INSERT OR REPLACE INTO hashes VALUES (?,?,?,?)`, path, size, modUnix, contentID)
+	return err
 }
 
 // Approvals lists the Nodes the User granted access to.
