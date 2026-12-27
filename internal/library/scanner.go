@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -26,11 +27,20 @@ type Scanner struct {
 	roots    []string
 	cacheDir string
 	thumber  Thumbnailer
+	onChange func()
+
+	mu     sync.Mutex            // one scan at a time
+	hashed map[string]hashedFile // path -> last hash, so duplicate files aren't re-read every scan
+}
+
+type hashedFile struct {
+	size, modUnix int64
+	contentID     string
 }
 
 // NewScanner constructs a Scanner over the given roots.
 func NewScanner(store *Store, prober Prober, roots []string) *Scanner {
-	return &Scanner{store: store, prober: prober, roots: roots}
+	return &Scanner{store: store, prober: prober, roots: roots, hashed: map[string]hashedFile{}}
 }
 
 // SetThumbnailer enables poster generation into cacheDir. Without it, the
@@ -39,6 +49,58 @@ func (sc *Scanner) SetThumbnailer(cacheDir string, thumber Thumbnailer) *Scanner
 	sc.cacheDir = cacheDir
 	sc.thumber = thumber
 	return sc
+}
+
+// OnChange registers fn to run after the index changes. Set it before scanning.
+func (sc *Scanner) OnChange(fn func()) *Scanner {
+	sc.onChange = fn
+	return sc
+}
+
+func (sc *Scanner) changed() {
+	if sc.onChange != nil {
+		sc.onChange()
+	}
+}
+
+// rootOf returns the Shared folder containing path, or "".
+func (sc *Scanner) rootOf(path string) string {
+	for _, root := range sc.roots {
+		if rel, err := filepath.Rel(root, path); err == nil && filepath.IsLocal(rel) {
+			return root
+		}
+	}
+	return ""
+}
+
+// Prune drops Titles that are no longer shared: outside every Shared folder, or
+// deleted. It only stats files, so callers run it before serving anything. If a
+// Shared folder itself is missing (an unplugged drive), its Titles are kept to
+// avoid re-hashing them all later; missing sources are never served anyway.
+func (sc *Scanner) Prune() error {
+	titles, err := sc.store.All()
+	if err != nil {
+		return err
+	}
+	removed := false
+	for _, t := range titles {
+		if root := sc.rootOf(t.Path); root != "" {
+			if _, err := os.Stat(t.Path); !errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if _, err := os.Stat(root); err != nil {
+				continue
+			}
+		}
+		if err := sc.store.Delete(t.ContentID); err != nil {
+			return err
+		}
+		removed = true
+	}
+	if removed {
+		sc.changed()
+	}
+	return nil
 }
 
 // ensureThumb generates {cacheDir}/{contentID}/thumb.jpg if missing. No-op when
@@ -61,11 +123,24 @@ func (sc *Scanner) ensureThumb(ctx context.Context, contentID, path string, dura
 	}
 }
 
-// ScanOnce walks every root and indexes new or changed eligible files.
+// ScanOnce drops Titles that are gone, then walks every root and indexes new or
+// changed eligible files.
 func (sc *Scanner) ScanOnce(ctx context.Context) error {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if err := sc.Prune(); err != nil {
+		return err
+	}
 	for _, root := range sc.roots {
 		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err != nil {
+				slog.Warn("can't scan", "path", path, "err", err)
+				return nil
+			}
+			if d.IsDir() {
 				return nil
 			}
 			if !eligibleExts[strings.ToLower(filepath.Ext(path))] {
@@ -93,10 +168,24 @@ func (sc *Scanner) indexFile(ctx context.Context, path string, d fs.DirEntry) {
 		sc.ensureThumb(ctx, existing.ContentID, path, existing.DurationMS, existing.Height)
 		return
 	}
-	contentID, err := HashFile(path)
-	if err != nil {
-		slog.Warn("hash failed", "path", path, "err", err)
-		return
+	size, mod := info.Size(), info.ModTime().Unix()
+	seen, ok := sc.hashed[path]
+	if !ok || seen.size != size || seen.modUnix != mod {
+		contentID, err := HashFile(ctx, path)
+		if err != nil {
+			slog.Warn("hash failed", "path", path, "err", err)
+			return
+		}
+		seen = hashedFile{size, mod, contentID}
+		sc.hashed[path] = seen
+	}
+	contentID := seen.contentID
+	// Identical files share one Title. Keep the path it already has while that
+	// file exists, or every scan would flip it between the copies.
+	if t, ok, _ := sc.store.Get(contentID); ok && t.Path != path && sc.rootOf(t.Path) != "" {
+		if _, err := os.Stat(t.Path); err == nil {
+			return
+		}
 	}
 	probe, err := sc.prober.Probe(ctx, path)
 	if err != nil {
@@ -111,10 +200,12 @@ func (sc *Scanner) indexFile(ctx context.Context, path string, d fs.DirEntry) {
 		slog.Warn("index upsert failed", "path", path, "err", err)
 		return
 	}
+	sc.changed()
 	sc.ensureThumb(ctx, title.ContentID, path, title.DurationMS, title.Height)
 }
 
-// Watch re-scans (debounced) whenever a root changes, until ctx is cancelled.
+// Watch scans once, then re-scans (debounced) whenever a root changes, until ctx
+// is cancelled.
 func (sc *Scanner) Watch(ctx context.Context) error {
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -134,16 +225,36 @@ func (sc *Scanner) Watch(ctx context.Context) error {
 		addTree(root)
 	}
 
-	var mu sync.Mutex
-	var timer *time.Timer
-	debounce := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if timer != nil {
-			timer.Stop()
+	// Scans run on their own goroutine so a long one never blocks draining events.
+	// Changes made during a scan leave one more scan queued.
+	trigger := make(chan struct{}, 1)
+	request := func() {
+		select {
+		case trigger <- struct{}{}:
+		default:
 		}
-		timer = time.AfterFunc(500*time.Millisecond, func() { _ = sc.ScanOnce(ctx) })
 	}
+	request() // the watches are in place, so nothing is missed in between
+	scans := make(chan struct{})
+	go func() {
+		defer close(scans)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-trigger:
+				if err := sc.ScanOnce(ctx); err != nil && ctx.Err() == nil {
+					slog.Warn("library scan failed", "err", err)
+				}
+			}
+		}
+	}()
+	defer func() { <-scans }()
+
+	timer := time.AfterFunc(time.Hour, request)
+	timer.Stop()
+	defer timer.Stop()
+	debounce := func() { timer.Reset(500 * time.Millisecond) }
 
 	for {
 		select {
@@ -151,7 +262,7 @@ func (sc *Scanner) Watch(ctx context.Context) error {
 			return ctx.Err()
 		case ev, ok := <-w.Events:
 			if !ok {
-				return nil
+				return errors.New("file watcher closed")
 			}
 			// A newly-created subdirectory must itself become watched, or files
 			// later added inside it would go unnoticed.
@@ -163,7 +274,7 @@ func (sc *Scanner) Watch(ctx context.Context) error {
 			debounce()
 		case err, ok := <-w.Errors:
 			if !ok {
-				return nil
+				return errors.New("file watcher closed")
 			}
 			slog.Warn("watcher error", "err", err)
 		}

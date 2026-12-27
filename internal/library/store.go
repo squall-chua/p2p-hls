@@ -37,7 +37,7 @@ CREATE INDEX IF NOT EXISTS idx_titles_path ON titles(path);
 
 // OpenStore opens (creating if needed) the SQLite index at path.
 func OpenStore(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}
@@ -51,11 +51,20 @@ func OpenStore(path string) (*Store, error) {
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
 
-// Upsert inserts or replaces a Title by Content ID.
+// Upsert inserts or replaces a Title by Content ID. A path holds one file, so any
+// other Title recorded at the same path (its previous contents) is dropped.
 func (s *Store) Upsert(t Title) error {
 	audio, _ := json.Marshal(t.AudioCodecs)
 	subs, _ := json.Marshal(t.Subtitles)
-	_, err := s.db.Exec(`
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // no-op after Commit
+	if _, err := tx.Exec(`DELETE FROM titles WHERE path = ? AND content_id <> ?`, t.Path, t.ContentID); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`
 		INSERT INTO titles
 			(content_id, path, display_title, size, mod_unix, duration_ms,
 			 container, video_codec, audio_codecs, width, height, hls_compatible, subtitles, added_unix)
@@ -68,7 +77,10 @@ func (s *Store) Upsert(t Title) error {
 		t.ContentID, t.Path, t.DisplayTitle, t.Size, t.ModUnix, t.DurationMS,
 		t.Container, t.VideoCodec, string(audio), t.Width, t.Height, boolToInt(t.HLSCompatible),
 		string(subs), t.AddedAt.Unix())
-	return err
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Get returns the Title with the given Content ID.

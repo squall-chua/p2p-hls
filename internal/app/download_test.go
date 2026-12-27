@@ -30,7 +30,7 @@ func TestNodeDownloadVerifiesHash(t *testing.T) {
 	root := t.TempDir()
 	srcPath := filepath.Join(root, "clip.mp4")
 	require.NoError(t, os.WriteFile(srcPath, []byte("the-original-bytes"), 0o600))
-	cid, err := library.HashFile(srcPath)
+	cid, err := library.HashFile(t.Context(), srcPath)
 	require.NoError(t, err)
 
 	store, err := library.OpenStore(filepath.Join(t.TempDir(), "h.db"))

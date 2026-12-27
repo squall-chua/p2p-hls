@@ -16,15 +16,15 @@ func TestHashFileIsStableAndContentAddressed(t *testing.T) {
 	require.NoError(t, os.WriteFile(a, []byte("identical bytes"), 0o600))
 	require.NoError(t, os.WriteFile(b, []byte("identical bytes"), 0o600))
 
-	ha, err := library.HashFile(a)
+	ha, err := library.HashFile(t.Context(), a)
 	require.NoError(t, err)
-	hb, err := library.HashFile(b)
+	hb, err := library.HashFile(t.Context(), b)
 	require.NoError(t, err)
 	require.Equal(t, ha, hb, "same content => same Content ID")
 	require.Len(t, ha, 64) // 32-byte BLAKE3 hex
 
 	require.NoError(t, os.WriteFile(b, []byte("different"), 0o600))
-	hb2, err := library.HashFile(b)
+	hb2, err := library.HashFile(t.Context(), b)
 	require.NoError(t, err)
 	require.NotEqual(t, ha, hb2)
 }

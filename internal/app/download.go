@@ -12,7 +12,7 @@ import (
 // Download streams the original file from host to destPath, then verifies its
 // BLAKE3 hash equals the Content ID (rejecting and deleting on mismatch).
 func (n *Node) Download(ctx context.Context, host identity.NodeID, contentID, destPath string) error {
-	sess, err := n.session(ctx, host)
+	sess, err := n.Dial(ctx, host)
 	if err != nil {
 		return err
 	}
@@ -31,7 +31,7 @@ func (n *Node) Download(ctx context.Context, host identity.NodeID, contentID, de
 		return cerr
 	}
 
-	got, err := library.HashFile(tmp)
+	got, err := library.HashFile(ctx, tmp)
 	if err != nil {
 		os.Remove(tmp)
 		return err
