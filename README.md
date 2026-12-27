@@ -398,7 +398,8 @@ From a Node's browser UI:
    its Titles immediately; if `restricted`, you **request access** and the Host approves you from
    their *People* page. Approvals are remembered across restarts and can be withdrawn there. While you're browsing a Peer, the page polls the Host's
    live Watch Parties, so a **Join** button appears on a Title as soon as the Host starts a party
-   on it — no manual refresh.
+   on it — no manual refresh. The main page lists every live party you can join under
+   **Watching now**, and a notice appears on the other pages when one starts.
 3. **Stream a Title** — pick a Title to play it as HLS, pulled directly from the Host over
    WebRTC. Text subtitle tracks are converted to WebVTT on the fly (image-based subtitle
    tracks aren't rendered yet).
@@ -452,6 +453,7 @@ for scripting/automation.
 | `POST /api/requests/{id}/reject` | Reject a pending request. |
 | `GET /api/approvals` | Peers approved from the UI. |
 | `POST /api/approvals/{id}/revoke` | Withdraw an approval. |
+| `GET /api/parties` | The live Watch Parties of everyone online who lets this Node see their Library. Kept up to date while the UI is open. |
 | `GET /api/party/current` | The party this Node is hosting or viewing, if any. |
 | `GET /api/party/audience` | Current Audience. |
 | `POST /api/party/start` | Start a Watch Party (`{"contentId": "..."}`). |

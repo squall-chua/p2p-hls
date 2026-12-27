@@ -6,6 +6,7 @@ describe('refetchFor', () => {
     expect(refetchFor('presence')).toContain('presence')
     expect(refetchFor('library')).toEqual(['library'])
     expect(refetchFor('request')).toContain('requests')
+    expect(refetchFor('parties')).toEqual(['parties'])
     expect(refetchFor('audience')).toContain('audience')
     expect(refetchFor('audience')).toContain('now-watching')
     expect(refetchFor('party-ended')).toContain('audience')

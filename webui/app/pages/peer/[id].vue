@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useBridge } from '~/composables/useBridge'
 import { useGroup } from '~/composables/useGroup'
+import { useJoinParty } from '~/composables/useJoinParty'
 import { applyLiveParties } from '~/lib/liveParties'
 import { shortId } from '~/lib/people'
 
@@ -30,7 +31,10 @@ const requested = ref(false)
 const message = ref('')
 const loading = ref(true)
 const requesting = ref(false)
-const joining = ref<string>('')
+const { joining, join } = useJoinParty()
+// The video of their party, which may be several folders down, also goes on top.
+const live = computed(() => titles.value.filter((t) => t.partyLive).map((t) => (
+  { host: id, hostName: name.value, contentId: t.contentId, title: t.displayTitle, viewers: t.partyViewers })))
 
 async function load() {
   loading.value = true
@@ -56,18 +60,6 @@ async function request() {
     toast.add({ title: 'Request failed', icon: 'i-lucide-triangle-alert', color: 'error' })
   } finally {
     requesting.value = false
-  }
-}
-
-async function join(cid: string) {
-  joining.value = cid
-  try {
-    await bridge.joinParty(id, cid)
-    await navigateTo(`/watch/${id}/${cid}`)
-  } catch {
-    toast.add({ title: 'Could not join party', icon: 'i-lucide-triangle-alert', color: 'error' })
-  } finally {
-    joining.value = ''
   }
 }
 
@@ -109,6 +101,8 @@ onBeforeUnmount(stopPolling)
         </p>
       </div>
     </header>
+
+    <PartyList v-if="live.length && !failed && !denied" :parties="live" class="mb-8" />
 
     <div v-if="loading" role="status" aria-label="Loading" class="grid grid-cols-1 gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
       <div v-for="n in 4" :key="n">
@@ -157,8 +151,8 @@ onBeforeUnmount(stopPolling)
           label="Join"
           size="sm"
           :aria-label="`Join party: ${t.displayTitle}`"
-          :loading="joining === t.contentId"
-          @click="join(t.contentId)"
+          :loading="!!joining"
+          @click="join(id, t.contentId)"
         />
       </template>
       <template #empty>

@@ -185,6 +185,40 @@ test('viewer joins the party and syncs cross-node', async ({ browser }) => {
   await expect(messages).toHaveCSS('top', '48px')
 })
 
+test('a running party is easy to find and join', async ({ browser }) => {
+  const [host, viewer] = [cluster.hostURL, cluster.viewerURL].map((u) => new URL(u))
+  const page = await (await browser.newContext()).newPage()
+  const post = async (to: URL, path: string, data = {}) => {
+    const res = await page.request.post(to.origin + path, { data, headers: { Authorization: `Bearer ${to.searchParams.get('token')}` } })
+    expect(res.ok()).toBe(true)
+  }
+  await post(viewer, '/api/party/leave') // left in one by an earlier test
+  await post(host, '/api/party/end')
+  const home = page.getByRole('heading', { name: 'Watching now' })
+  const dot = page.getByText('A party is on')
+  await page.goto(viewer.href)
+  await expect(page.getByText('Host', { exact: true })).toBeVisible()
+  await expect(home).toHaveCount(0, { timeout: 15_000 })
+  await page.getByRole('link', { name: 'My folders' }).click()
+  await expect(dot).toHaveCount(0)
+
+  await post(host, '/api/party/start', { contentId: cluster.contentId })
+  const notice = page.getByText('Host started a party')
+  await expect(notice.first()).toBeVisible({ timeout: 15_000 })
+  await expect(dot).toBeAttached()
+  await page.getByRole('link', { name: /^Watch/ }).click()
+  await expect(home).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: "Host's party" })).toContainText('clip')
+  await expect(page.getByText('Hosting', { exact: true })).toBeVisible()
+  await page.getByRole('main').getByRole('button', { name: "Join Host's party" }).last().click()
+  await expect(page.getByText(/Synced/)).toBeVisible()
+
+  await post(host, '/api/party/end')
+  await expect(page).toHaveURL(viewer.origin + '/')
+  await expect(home).toHaveCount(0, { timeout: 15_000 })
+  await page.close()
+})
+
 // The player loads the master playlist, so the sidecar subtitle must show up as a
 // track with cues, for a remote Viewer as well as the owner.
 test('remote viewer gets the poster and the subtitle track', async ({ browser }) => {

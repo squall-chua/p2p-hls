@@ -4,7 +4,7 @@ import { useGroup } from '~/composables/useGroup'
 import { useLiveData } from '~/composables/useLiveData'
 
 const bridge = useBridge()
-const { peers, status, requestCount, nameOf } = useGroup()
+const { peers, status, requestCount, parties, nameOf } = useGroup()
 const me = ref(bridge.name)
 const library = ref<any[] | null>(null) // null until loaded
 const sharing = ref(false)
@@ -14,6 +14,9 @@ async function refetch(kind = 'all') {
   if (kind === 'all' || kind === 'library') library.value = (await bridge.library()) ?? []
   if (kind === 'all' || kind === 'now-watching') watching.value = await bridge.currentParty()
 }
+
+// The one we are in has its own place.
+const others = computed(() => parties.value.filter((p) => !(watching.value?.active && watching.value.host === p.host)))
 
 const watchingLink = computed(() => {
   const w = watching.value
@@ -61,6 +64,8 @@ onBeforeUnmount(live.stop)
       </div>
       <UButton :to="watchingLink" label="Resume" icon="i-lucide-play" size="lg" />
     </section>
+
+    <PartyList v-if="others.length" :parties="others" />
 
     <NuxtLink
       v-if="requestCount"

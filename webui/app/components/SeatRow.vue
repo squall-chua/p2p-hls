@@ -22,6 +22,7 @@ const { peers, status } = useGroup()
           {{ p.displayName || 'Unnamed' }}
         </span>
       </NuxtLink>
+      <HostingBadge :node-id="p.nodeId" :name="p.displayName" class="mx-auto mt-2 flex" />
     </li>
     <li v-if="status?.canInvite" class="w-20">
       <InviteSeat :one-time="status.oneTimeUse" />

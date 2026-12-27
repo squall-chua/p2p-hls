@@ -49,6 +49,8 @@ type Node struct {
 	indexer  *library.Scanner
 	party    *partyCoordinator
 	hub      *hub
+	finder   *partyFinder
+	stop     context.CancelFunc // ends the background work
 }
 
 // relaySignaler adapts the signaling client to peer.Signaler.
@@ -106,15 +108,21 @@ func NewNode(ctx context.Context, self *identity.Identity, displayName string, c
 	n.party = newPartyCoordinator(n, self.NodeID(), party.RealClock(), party.DefaultConfig())
 	n.hub = newHub()
 	n.party.onAudience = func() { n.hub.publish(Event{Type: "audience"}) }
+	n.finder = newPartyFinder()
 	n.party.onPartyEnded = func() {
 		n.hub.publish(Event{Type: "party-ended"})
+		n.finder.lookNow()
 	}
 	client.SetOnPresenceChange(func() {
 		n.rememberNames(n.Presence())
 		n.hub.publish(Event{Type: "presence"})
+		n.finder.lookNow()
 	})
 	client.SetOnRemoved(n.dropPeer)
 	go n.routeRelays()
+	background, stop := context.WithCancel(context.Background())
+	n.stop = stop
+	go n.watchParties(background)
 	return n, nil
 }
 
@@ -655,6 +663,7 @@ func (n *Node) LibraryChanged() { n.hub.publish(Event{Type: "library"}) }
 
 // Close shuts the node down.
 func (n *Node) Close() error {
+	n.stop()
 	n.party.close() // stop heartbeat + gossip before tearing down their sessions
 	n.mu.Lock()
 	n.closed = true

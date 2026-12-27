@@ -44,6 +44,13 @@ func (h *hub) unsubscribe(s *subscription) {
 	h.mu.Unlock()
 }
 
+// listening reports whether anyone has the UI open.
+func (h *hub) listening() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.subs) > 0
+}
+
 func (h *hub) publish(e Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

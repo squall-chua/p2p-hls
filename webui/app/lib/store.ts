@@ -5,6 +5,7 @@ export function refetchFor(type: string): string[] {
     case 'presence': return ['presence']
     case 'library': return ['library']
     case 'request': return ['requests']
+    case 'parties': return ['parties']
     case 'audience': return ['audience', 'now-watching']
     case 'party-ended': return ['audience', 'now-watching']
     default: return []

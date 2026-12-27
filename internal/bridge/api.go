@@ -70,6 +70,15 @@ type LivePartyView struct {
 	Viewers   int    `json:"viewers"`
 }
 
+// PartyView is a live Watch Party the User could join.
+type PartyView struct {
+	Host      string `json:"host"`
+	HostName  string `json:"hostName"`
+	ContentID string `json:"contentId"`
+	Title     string `json:"title"`
+	Viewers   int    `json:"viewers"`
+}
+
 // CurrentPartyView is the node's active watch party for the "Now watching" panel.
 // Active is false when the node is not in a party (other fields zero).
 type CurrentPartyView struct {
@@ -109,6 +118,7 @@ type Control interface {
 	EndParty(reason string)
 	Audience() []PeerView
 	CurrentParty() CurrentPartyView
+	Parties() []PartyView // that others host and we may join
 }
 
 // SetControl installs the Node adapter that backs the /api/* command handlers.
@@ -311,6 +321,8 @@ func (b *Bridge) handleAPI(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case path == "party/audience" && r.Method == http.MethodGet:
 		writeJSON(w, c.Audience())
+	case path == "parties" && r.Method == http.MethodGet:
+		writeJSON(w, c.Parties())
 	case path == "party/current" && r.Method == http.MethodGet:
 		writeJSON(w, c.CurrentParty())
 	case strings.HasPrefix(path, "party/") && r.Method == http.MethodPost:

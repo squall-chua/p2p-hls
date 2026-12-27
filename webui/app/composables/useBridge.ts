@@ -18,6 +18,7 @@ export interface Invite { link: string; code: string }
 export interface SetupAnswers extends GroupRequest { displayName: string; sharedFolder: string }
 export interface Self { nodeId: string; displayName: string }
 export interface CurrentParty { active: boolean; role: string; host: string; contentId: string; title: string; viewers: number }
+export interface Party { host: string; hostName: string; contentId: string; title: string; viewers: number }
 export interface Approval { nodeId: string; displayName: string; online: boolean }
 export interface AccessRequest { nodeId: string; displayName: string; message: string }
 
@@ -114,6 +115,7 @@ export function useBridge() {
     leaveParty: () => api<void>('/api/party/leave', { method: 'POST' }),
     endParty: () => api<void>('/api/party/end', { method: 'POST' }),
     audience: () => api<any[]>('/api/party/audience'),
+    parties: () => api<Party[]>('/api/parties'), // others' that we may join
     currentParty: () => api<CurrentParty>('/api/party/current'),
     streamURL: (host: string, contentId: string) => `/s/${token}/${host}/${contentId}/playlist.m3u8`,
     thumbURL: (host: string, contentId: string) => `/s/${token}/${host}/${contentId}/thumb.jpg`,

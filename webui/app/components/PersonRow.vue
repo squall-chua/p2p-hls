@@ -11,6 +11,7 @@ defineProps<{ nodeId: string; name: string; online?: boolean; note?: string }>()
       <p class="flex items-center gap-2 font-medium text-highlighted">
         <span class="truncate">{{ name || 'Unnamed' }}</span>
         <slot name="badge" />
+        <HostingBadge :node-id="nodeId" :name="name" />
       </p>
       <p class="flex gap-3 text-sm text-muted">
         <span class="truncate" :title="note">{{ note || (online ? 'Online' : 'Offline') }}</span>

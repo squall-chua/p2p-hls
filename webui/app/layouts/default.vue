@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import { useBridge } from '~/composables/useBridge'
 import { useGroup } from '~/composables/useGroup'
+import { useJoinParty } from '~/composables/useJoinParty'
 import { useRestart } from '~/composables/useRestart'
 
 const bridge = useBridge()
 const group = useGroup()
-const { status, requestCount, groups } = group
+const { status, requestCount, parties, groups } = group
 const { busy, error, apply } = useRestart()
 const closed = ref(false)
 const ownWindow = !!(window as any).chrome?.webview // the app's own window rather than a browser
 
 const links = computed(() => [
-  { label: 'Watch', to: '/' },
+  { label: 'Watch', to: '/', live: parties.value.length > 0 },
   { label: 'People', to: '/people', count: requestCount.value },
   { label: 'My folders', to: '/folders' },
 ])
@@ -26,6 +27,27 @@ const groupMenu = computed(() => [
   })),
   [{ label: 'Join or start a group', icon: 'i-lucide-plus', to: '/groups' }],
 ])
+
+// Say so when a party starts, wherever they are. The main page shows it by itself, and
+// this layout isn't used while watching.
+const toast = useToast()
+const route = useRoute()
+const { join } = useJoinParty()
+const announced = useState<string[] | null>('announced', () => null) // null until first loaded
+watch(parties, (now) => {
+  const before = announced.value
+  announced.value = now.map((p) => p.host + p.contentId)
+  if (!before || route.path === '/') return
+  for (const p of now.filter((p) => !before.includes(p.host + p.contentId))) {
+    toast.add({
+      title: `${p.hostName || 'Someone'} started a party`,
+      description: p.title,
+      icon: 'i-lucide-play',
+      duration: 10_000,
+      actions: [{ label: 'Join', onClick: () => { join(p.host, p.contentId) } }],
+    })
+  }
+})
 
 onMounted(group.start)
 onBeforeUnmount(group.stop)
@@ -73,6 +95,7 @@ async function quit() {
             exact-active-class="bg-accented !text-highlighted"
           >
             {{ l.label }}
+            <span v-if="l.live" class="size-2 rounded-full bg-error"><span class="sr-only">A party is on</span></span>
             <UBadge v-if="l.count" color="error" size="sm" :aria-label="`${l.count} waiting`">{{ l.count }}</UBadge>
           </NuxtLink>
         </nav>

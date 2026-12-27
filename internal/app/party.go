@@ -67,6 +67,7 @@ func (pc *partyCoordinator) setAllowed(fn func(identity.NodeID) bool) {
 // StartParty opens a Watch Party on contentID and returns the new party_id.
 // party_id is derived from the host node + content (stable, opaque to viewers).
 func (pc *partyCoordinator) StartParty(contentID string) string {
+	pc.LeaveParty() // one party at a time
 	pid := string(pc.self) + ":" + contentID
 	pc.mu.Lock()
 	if pc.stopHB != nil {
@@ -160,6 +161,14 @@ func (pc *partyCoordinator) JoinParty(ctx context.Context, host identity.NodeID,
 	w, err := do(ctx)
 	if err != nil {
 		return err
+	}
+	// One party at a time. Joining the same Host again replaces the old one there.
+	pc.EndParty("the host joined another party")
+	pc.mu.Lock()
+	other := pc.viewer != nil && pc.viewerHost != host
+	pc.mu.Unlock()
+	if other {
+		pc.LeaveParty()
 	}
 	pc.beginViewer(host)
 	if tr, ok := pc.send.(swarmTransport); ok { // fake senders in unit tests skip the swarm
